@@ -16,7 +16,8 @@
  * 安全约束（宿主启动是 all-or-nothing，本文件的任何异常都不能往上抛）：
  *   - 顶层只 import node 内置模块；
  *   - apply() 里全部 try/catch，定时器 unref，dispose 时清干净；
- *   - 只在 loopback 上请求，不改 profile 文件、不碰 pnpm、不做任何除了「调市场接口」以外的事。
+ *   - 只在 loopback 上请求，不碰 pnpm、不改 profile 依赖；唯一会写的 profile 文件是
+ *     用户在设置页明确自定义新版本冷静期时，同步 pnpm-workspace.yaml 的 minimumReleaseAge 一行。
  *
  * 节奏（2026-11-01 修）：
  *   - 每次宿主启动都会检查一轮，这是用户要的「每天打开 DSH 就检查」。启动这一轮
@@ -24,8 +25,7 @@
  *     就跳过」的节流，避免一天里反复重启把检查打爆。
  *   - 进程内的 tick 仍然按本地日历日判断，兼容「DSH 一直开着跨天」；
  *     跨过午夜那一次算当天额度，但它不再是唯一机会 —— 下次开机还会再查。
- *   - 新发布的版本要过 pnpm 的 minimumReleaseAge（默认 24h）才会被市场报出来，
- *     所以「发布当天就装上」是不可能的，通常晚 1 天。
+ *   - 新发布的版本要过 pnpm 的 minimumReleaseAge（profile 里配置，可在设置页自定义）才会被市场报出来。
  * 踩过的坑：v1 的 summary 只回 updateAvailable===true 的行，被等待期扣住的版本
  * 直接不出现（heldUpdate 只存在于内部接口），所以查完显示「已是最新」是正常的。
  */
@@ -34,6 +34,7 @@ import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CONFIG_DEFAULTS, normalizeConfig, readConfigFile, tickDue, writeConfigFile } from './lib/store.mjs';
+import { readProfileCooldown, resolveProfileDir, writeProfileCooldown } from './lib/profile.mjs';
 import { desktopLaunchInfo, scheduleDesktopRestart } from './lib/restart.mjs';
 
 export const name = 'dsh-auto-update';
@@ -54,7 +55,7 @@ const DEFAULTS = {
   tickMinutes: 5, // 复查「是不是新的一天 / 有没有欠着的更新」，没欠账时只是一次读数
   agentsBusyRetryMinutes: 5, // 有 agent 正在跑时市场会拒绝更新（AGENTS_RUNNING），隔几分钟再来，不算失败
   drainWaitMinutes: 10, // 改用市场的 drain 模式后，最多陪它等 agent 空闲这么久；超时就把操作留给市场自己完成
-  heldRetryMinutes: 120, // 版本还在 24h 等待期（held）：隔两小时再看一眼，别把今天的额度用掉
+  heldRetryMinutes: 120, // 版本还在冷静期（held）：隔两小时再看一眼，别把今天的额度用掉
   requestTimeoutMs: 25000,
   operationTimeoutMs: 180000, // 单个插件（含 pnpm 安装）最多等多久
   pollIntervalMs: 1500,
@@ -190,7 +191,7 @@ function isTransientStatus(status) {
 }
 
 /**
- * 市场的「版本还在等待期」拒绝（pnpm minimumReleaseAge，发布不满 24h）：
+ * 市场的「版本还在等待期」拒绝（pnpm minimumReleaseAge）：
  * 不是故障也不是今天没戏，等它的时间窗过去再试就行。drain 路径下市场只回
  * UPDATE_REJECTED + 原文错误，所以除了 code 还要看文案。
  */
@@ -230,6 +231,8 @@ export function apply(ctx, rawConfig = {}) {
   const logPath = join(stateDir, 'log.ndjson');
   /** GUI 里改得到的设置：config.json 覆盖 cordis.patch.yml 里的同名项。 */
   const configPath = join(stateDir, 'config.json');
+  /** 当前 profile 的 pnpm-workspace.yaml 是 pnpm 冷静期的真正执行处。 */
+  const profileDir = resolveProfileDir(process.env, home);
 
   let disposed = false;
   let running = false;
@@ -324,9 +327,44 @@ export function apply(ctx, rawConfig = {}) {
     const base = await currentConfig();
     const merged = normalizeConfig({ ...base, ...(patch && typeof patch === 'object' ? patch : {}) }, CONFIG_DEFAULTS);
     const saved = await writeConfigFile(configPath, merged);
-    if (saved) userConfig = saved;
-    await logLine('info', 'config-saved', `设置已保存：${JSON.stringify(saved || merged)}`);
-    return saved || merged;
+    if (!saved) throw new Error(`写入设置文件失败：${configPath}`);
+    let cooldownChange = null;
+    if (typeof saved.cooldownHours === 'number') {
+      try {
+        cooldownChange = await writeProfileCooldown(profileDir, Math.round(saved.cooldownHours * 60));
+      } catch (error) {
+        // 配置与 profile 必须一起成功：profile 写入失败时回滚 config.json，避免界面显示一套、实际执行另一套。
+        await writeConfigFile(configPath, base);
+        throw new Error(`冷静期未保存：${errText(error)}`);
+      }
+    }
+    userConfig = saved;
+    await logLine(
+      'info',
+      'config-saved',
+      `设置已保存：${JSON.stringify(saved)}${cooldownChange && cooldownChange.changed ? `；profile minimumReleaseAge ${cooldownChange.before ?? '未设置'} → ${cooldownChange.after} 分钟` : ''}`,
+    );
+    return saved;
+  }
+
+  /** 保证 profile 里的冷静期与设置一致；配置为 null 时完全不动 profile。 */
+  async function applyCooldownSetting(conf) {
+    if (!conf || typeof conf.cooldownHours !== 'number') return null;
+    try {
+      const result = await writeProfileCooldown(profileDir, Math.round(conf.cooldownHours * 60));
+      if (result.changed) {
+        await logLine(
+          'info',
+          'cooldown-applied',
+          `新版本冷静期已同步到 profile：minimumReleaseAge ${result.before ?? '未设置'} → ${result.after} 分钟（${conf.cooldownHours} 小时）`,
+          { file: result.path },
+        );
+      }
+      return result;
+    } catch (error) {
+      await logLine('warn', 'cooldown-apply-failed', `无法把冷静期写入 profile：${errText(error)}`);
+      return { error: errText(error) };
+    }
   }
 
   /** 弹窗只需要「装了什么 / 挂在哪」，把一轮结果裁小再存。 */
@@ -675,6 +713,7 @@ export function apply(ctx, rawConfig = {}) {
     if (!forced && conf.enabled === false) {
       return { ok: true, skipped: '自动更新已在设置里关掉', state };
     }
+    await applyCooldownSetting(conf);
 
     // 退避只挡进程内的 tick；开机这一轮靠下面的 bootMinIntervalMinutes 节流，不再被上一次的退避压住
     // （否则「上次失败 → 30 分钟不再查」会把用户开机时想要的那次检查也吃掉）。
@@ -829,7 +868,7 @@ export function apply(ctx, rawConfig = {}) {
       const minutes = Math.min(cfg.agentsBusyRetryMinutes * 2 ** Math.min(streak - 1, 4), 60);
       next.skipUntil = new Date(Date.now() + minutes * 60000).toISOString();
     } else if (held && !retryable && fatal === null) {
-      // 只是「版本太新、还在 24h 等待期」：不是故障，也不是今天没戏 —— 过两小时再看一眼。
+      // 只是「版本太新、还在冷静期」：不是故障，也不是今天没戏 —— 过两小时再看一眼。
       // 以前这种被当成「不可重试」，直接把 lastDay 记成今天、一整天都不再检查了（2026-11-10 的坑）。
       attempts.count = Math.max(0, attempts.count - 1);
       const heldRounds = (Number(next.heldRounds) || 0) + 1;
@@ -958,6 +997,7 @@ export function apply(ctx, rawConfig = {}) {
       mode: conf.mode,
       autoApply: conf.autoApply,
       popupEnabled: conf.popupEnabled,
+      profileDir,
     });
   });
 
@@ -1110,6 +1150,20 @@ export function apply(ctx, rawConfig = {}) {
   async function statusPayload() {
     const state = await readState();
     const conf = await currentConfig();
+    let cooldown = null;
+    try {
+      const info = await readProfileCooldown(profileDir);
+      cooldown = {
+        minutes: info.effectiveMinutes,
+        hours: Math.round((info.effectiveMinutes / 60) * 100) / 100,
+        configured: info.configured,
+        exists: info.exists,
+        path: info.path,
+        warning: info.warning || null,
+      };
+    } catch (error) {
+      cooldown = { minutes: null, hours: null, configured: false, exists: false, path: null, warning: errText(error) };
+    }
     const today = localDay();
     const pending =
       state.popupPending && state.popupPending.day === today && state.popupAckDay !== today ? state.popupPending : null;
@@ -1118,6 +1172,7 @@ export function apply(ctx, rawConfig = {}) {
       running,
       today,
       config: conf,
+      cooldown,
       last: state.lastResult || null,
       popup: pending ? { show: true, day: pending.day, at: pending.at, result: pending.result } : { show: false },
       state: {
@@ -1283,7 +1338,16 @@ export function apply(ctx, rawConfig = {}) {
             } catch {
               /* 没有日志文件就留空 */
             }
-            const summary = buildSummary(seen, state, skipped, running);
+            const conf = await currentConfig();
+            let cooldownHours = typeof conf.cooldownHours === 'number' ? conf.cooldownHours : null;
+            if (cooldownHours === null) {
+              try {
+                cooldownHours = (await readProfileCooldown(profileDir)).effectiveMinutes / 60;
+              } catch {
+                cooldownHours = null;
+              }
+            }
+            const summary = buildSummary(seen, state, skipped, running, cooldownHours);
             const payload = {
               ok: !seen || !Array.isArray(seen.failed) || seen.failed.length === 0,
               running,
@@ -1307,7 +1371,7 @@ export function apply(ctx, rawConfig = {}) {
     void logLine('error', 'tool-register-failed', errText(error));
   }
 
-  function buildSummary(result, state, skipped, isRunning) {
+  function buildSummary(result, state, skipped, isRunning, cooldownHours) {
     const lines = [];
     if (isRunning) lines.push('⏳ 正在跑一轮更新…');
     if (skipped) lines.push(`本轮跳过：${skipped}`);
@@ -1335,7 +1399,9 @@ export function apply(ctx, rawConfig = {}) {
     if (state && Array.isArray(state.pendingRefresh) && state.pendingRefresh.length > 0) {
       lines.push(`已更新但需重启 DSH 生效：${state.pendingRefresh.join('、')}`);
     }
-    lines.push('提示：新发布的版本要过 24 小时（pnpm minimumReleaseAge）才会被市场报成可更新，所以通常晚一天装。');
+    if (typeof cooldownHours === 'number') {
+      lines.push(`提示：新版本冷静期当前为 ${cooldownHours} 小时（pnpm minimumReleaseAge），可在「设置 → 插件自动更新」调整。`);
+    }
     return lines.join('\n');
   }
 }

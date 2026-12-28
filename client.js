@@ -468,7 +468,20 @@ window.__ModuleLoader__.load({
         try {
           const payload = await api('/status');
           setData(payload);
-          setForm((prev) => prev || { ...payload.config });
+          setForm((prev) => {
+            if (prev) return prev;
+            const effective =
+              payload && payload.cooldown && typeof payload.cooldown.hours === 'number'
+                ? payload.cooldown.hours
+                : 6;
+            return {
+              ...payload.config,
+              cooldownHours:
+                payload.config && typeof payload.config.cooldownHours === 'number'
+                  ? payload.config.cooldownHours
+                  : effective,
+            };
+          });
           setError(null);
         } catch (err) {
           setError(String(err && err.message ? err.message : err));
@@ -484,12 +497,22 @@ window.__ModuleLoader__.load({
 
       const save = useCallback(async () => {
         if (!form) return;
+        const cooldownHours = Number(form.cooldownHours);
+        if (!Number.isFinite(cooldownHours) || cooldownHours < 0 || cooldownHours > 720) {
+          setNote(null);
+          setError('新版本冷静期需填写 0–720 之间的小时数（0 表示不等待）');
+          return;
+        }
         setBusy(true);
         setNote(null);
+        setError(null);
         try {
-          const payload = await api('/config', { method: 'POST', body: JSON.stringify(form) });
+          const payload = await api('/config', {
+            method: 'POST',
+            body: JSON.stringify({ ...form, cooldownHours }),
+          });
           setForm({ ...payload.config });
-          setNote('已保存');
+          setNote('已保存，冷静期已同步到当前 profile');
           await load();
         } catch (err) {
           setError(String(err && err.message ? err.message : err));
@@ -538,8 +561,8 @@ window.__ModuleLoader__.load({
           {
             title: '插件自动更新',
             hint:
-              '自动检查插件市场里已安装插件的更新并在后台安装。市场对发布时间有冷静期（默认 6 小时），' +
-              '刚发布的版本会晚一点才装得上；安装时插件正在使用（bundle-in-use）会失败，可在开机弹窗里一键处理。',
+              '自动检查插件市场里已安装插件的更新并在后台安装。新版本有冷静期，可在下方自定义；' +
+              '刚发布的版本会晚一点才装得上。安装时插件正在使用（bundle-in-use）会失败，可在开机弹窗里一键处理。',
           },
           null,
         ),
@@ -600,6 +623,30 @@ window.__ModuleLoader__.load({
           { title: '行为' },
           h(Row, {
             first: true,
+            label: '新版本冷静期',
+            hint:
+              '新版本发布后至少等待多少小时再自动安装；0 表示不等待。保存时同步到当前 profile 的 pnpm-workspace.yaml（minimumReleaseAge），下一次检查生效。' +
+              (data && data.cooldown && typeof data.cooldown.hours === 'number'
+                ? ` 当前 profile 值：${data.cooldown.hours} 小时。`
+                : ''),
+            control: [
+              h('input', {
+                key: 'cooldown',
+                type: 'number',
+                min: 0,
+                max: 720,
+                step: 0.5,
+                style: T.input,
+                value: cfg.cooldownHours ?? '',
+                onChange: (event) => {
+                  const value = event.target.value;
+                  patch({ cooldownHours: value === '' ? '' : Number(value) });
+                },
+              }),
+              h('span', { key: 'unit', style: T.unit }, '小时'),
+            ],
+          }),
+          h(Row, {
             label: '启用自动检查',
             hint: '关掉后不再自动检查更新（手动「立即检查」仍然可用）。',
             control: h(Toggle, {
