@@ -565,16 +565,6 @@ window.__ModuleLoader__.load({
         cursor: 'pointer',
         borderRadius: 6,
       },
-      dialogItemDisabled: {
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: 10,
-        padding: '9px 6px',
-        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
-        cursor: 'not-allowed',
-        opacity: 0.68,
-        borderRadius: 6,
-      },
       dialogItemMain: {
         flex: '1 1 220px',
         minWidth: 0,
@@ -692,6 +682,8 @@ window.__ModuleLoader__.load({
         wordBreak: 'break-word',
       },
     };
+
+    const dialogItemDisabled = { ...T.dialogItem, cursor: 'not-allowed', opacity: 0.68 };
 
     const SCHEDULE_MODES = new Set(['startup', 'daily', 'interval']);
     const DAILY_AT_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -906,12 +898,8 @@ window.__ModuleLoader__.load({
         }
         cooldownToSave = parsedCooldown;
       }
-      const includeList = draft.updateScope.include;
-      const excludeSet = new Set(draft.updateScope.exclude);
-      for (const name of includeList) {
-        if (excludeSet.has(name)) {
-          return { ok: false, error: '同一插件不能同时存在于白名单和黑名单' };
-        }
+      if (hasScopeListConflict(draft.updateScope.include, draft.updateScope.exclude)) {
+        return { ok: false, error: '同一插件不能同时存在于白名单和黑名单' };
       }
       return {
         ok: true,
@@ -1254,9 +1242,6 @@ window.__ModuleLoader__.load({
       const errorStatus = isCurrent ? preview.errorStatus : null;
       const plugins = data && Array.isArray(data.plugins) ? data.plugins : [];
       const uninstalled = data && Array.isArray(data.uninstalled) ? data.uninstalled : [];
-      const includedList = plugins.filter((item) => item && item.included === true);
-      const excludedList = plugins.filter((item) => item && item.included !== true);
-      const unknownCount = plugins.filter((item) => item && item.reason === 'unknown-state').length;
       const hasDetails = plugins.length > 0 || uninstalled.length > 0;
 
       const renderPluginRow = (item, index) => {
@@ -1336,8 +1321,28 @@ window.__ModuleLoader__.load({
         );
       } else if (data) {
         const total = typeof data.total === 'number' ? data.total : plugins.length;
-        const included = typeof data.included === 'number' ? data.included : includedList.length;
-        const excluded = typeof data.excluded === 'number' ? data.excluded : excludedList.length;
+        const hasIncludedCount = typeof data.included === 'number';
+        const hasExcludedCount = typeof data.excluded === 'number';
+        const needsCounts = !hasIncludedCount || !hasExcludedCount;
+        const includedList = expanded ? [] : null;
+        const excludedList = expanded ? [] : null;
+        let includedCount = 0;
+        let excludedCount = 0;
+        let unknownCount = 0;
+        for (const item of plugins) {
+          if (!item) continue;
+          if (item.reason === 'unknown-state') unknownCount += 1;
+          if (!expanded && !needsCounts) continue;
+          if (item.included === true) {
+            includedCount += 1;
+            includedList?.push(item);
+          } else {
+            excludedCount += 1;
+            excludedList?.push(item);
+          }
+        }
+        const included = hasIncludedCount ? data.included : includedCount;
+        const excluded = hasExcludedCount ? data.excluded : excludedCount;
         const summaryParts = [`${included} 个参与检查`, `${excluded} 个跳过`];
         if (uninstalled.length > 0) summaryParts.push(`${uninstalled.length} 个未安装`);
 
@@ -1662,7 +1667,7 @@ window.__ModuleLoader__.load({
         ];
 
         if (conflicted) {
-          return h('div', { key: item.name, style: T.dialogItemDisabled }, content);
+          return h('div', { key: item.name, style: dialogItemDisabled }, content);
         }
         return h('label', { key: item.name, style: T.dialogItem }, content);
       };
@@ -2361,31 +2366,25 @@ window.__ModuleLoader__.load({
         });
       }, []);
 
-      const saveDraftConfig = async (draftSnapshot) => {
-        const validation = validateDraftForSave(draftSnapshot);
-        if (!validation.ok) {
-          return { ok: false, stage: 'validate', error: validation.error };
-        }
+      const saveDraftConfig = async (saveBody) => {
         let payload;
         try {
           payload = await api('/config', {
             method: 'POST',
-            body: JSON.stringify(validation.body),
+            body: JSON.stringify(saveBody),
           });
         } catch (err) {
           return {
             ok: false,
-            stage: 'request',
             error: String(err && err.message ? err.message : err),
           };
         }
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-          return { ok: false, stage: 'response', unconfirmed: true, error: '返回数据格式异常' };
+          return { ok: false, unconfirmed: true, error: '返回数据格式异常' };
         }
         if (payload.ok === false) {
           return {
             ok: false,
-            stage: 'response',
             error:
               typeof payload.error === 'string' && payload.error.trim()
                 ? payload.error.trim()
@@ -2393,10 +2392,10 @@ window.__ModuleLoader__.load({
           };
         }
         if (payload.ok !== true) {
-          return { ok: false, stage: 'response', unconfirmed: true, error: '响应未确认保存成功' };
+          return { ok: false, unconfirmed: true, error: '响应未确认保存成功' };
         }
         if (!isValidCanonicalConfig(payload.config)) {
-          return { ok: false, stage: 'response', unconfirmed: true, error: '保存返回配置格式异常' };
+          return { ok: false, unconfirmed: true, error: '保存返回配置格式异常' };
         }
         const canonical = cloneConfig(payload.config);
         return {
@@ -2431,13 +2430,16 @@ window.__ModuleLoader__.load({
             ? serializeUpdateScope(draftSnapshot.updateScope)
             : null;
 
-          if (kind === 'save' || kind === 'save-and-run') {
+          const shouldSave = kind === 'save' || kind === 'save-and-run';
+          let saveBody;
+          if (shouldSave) {
             const validation = validateDraftForSave(draftSnapshot);
             if (!validation.ok) {
               setNote(null);
               setError(`保存失败：${validation.error}`);
               return;
             }
+            saveBody = validation.body;
           }
 
           busyRef.current = true;
@@ -2455,8 +2457,8 @@ window.__ModuleLoader__.load({
             let savedCanonical = null;
             let savedNote = null;
 
-            if (kind === 'save' || kind === 'save-and-run') {
-              const saveRes = await saveDraftConfig(draftSnapshot);
+            if (shouldSave) {
+              const saveRes = await saveDraftConfig(saveBody);
               if (!saveRes.ok) {
                 setNote(null);
                 setError(
