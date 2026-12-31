@@ -643,7 +643,58 @@ window.__ModuleLoader__.load({
         padding: '4px 10px',
         fontSize: 12,
       },
+      unsavedBadge: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        fontSize: 12,
+        fontWeight: 500,
+        color: 'var(--dsw-alias-state-warn-primary, #d29922)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(210,153,34,0.12))',
+        border: '1px solid var(--dsw-alias-state-warn-primary, rgba(210,153,34,0.4))',
+        borderRadius: 999,
+        padding: '2px 9px',
+        whiteSpace: 'nowrap',
+        lineHeight: 1.5,
+      },
+      confirmBody: {
+        padding: '8px 20px 14px',
+        overflowY: 'auto',
+      },
+      confirmSummary: {
+        marginTop: 10,
+        padding: '8px 12px',
+        borderRadius: 8,
+        background: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.05))',
+        border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1))',
+      },
+      confirmSummaryRow: {
+        display: 'flex',
+        alignItems: 'flex-start',
+        justifyContent: 'space-between',
+        gap: 12,
+        flexWrap: 'wrap',
+        padding: '5px 0',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
+        fontSize: 12.5,
+        lineHeight: 1.5,
+      },
+      confirmSummaryLabel: {
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        flexShrink: 0,
+      },
+      confirmSummaryValue: {
+        color: 'var(--dsw-alias-label-primary, #e8eaed)',
+        textAlign: 'right',
+        flex: '1 1 180px',
+        minWidth: 0,
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      },
     };
+
+    const SCHEDULE_MODES = new Set(['startup', 'daily', 'interval']);
+    const DAILY_AT_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
     const SCOPE_MODE_OPTIONS = [
       { value: 'all', label: '全部插件' },
@@ -652,6 +703,24 @@ window.__ModuleLoader__.load({
       { value: 'blocklist', label: '排除黑名单插件' },
     ];
     const SCOPE_MODES = new Set(SCOPE_MODE_OPTIONS.map((item) => item.value));
+
+    const getScopeModeLabel = (mode) => {
+      const found = SCOPE_MODE_OPTIONS.find((item) => item.value === mode);
+      return found ? found.label : String(mode || '');
+    };
+
+    const PACKAGE_NAME_RE = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+    const isValidScopeList = (list) =>
+      Array.isArray(list) && list.every((item) => typeof item === 'string' && PACKAGE_NAME_RE.test(item));
+
+    const hasScopeListConflict = (include, exclude) => {
+      const excludeSet = new Set(exclude);
+      for (const name of include) {
+        if (excludeSet.has(name)) return true;
+      }
+      return false;
+    };
 
     const hasValidUpdateScope = (scope) =>
       Boolean(
@@ -662,8 +731,8 @@ window.__ModuleLoader__.load({
           SCOPE_MODES.has(scope.mode) &&
           typeof scope.includeEnabled === 'boolean' &&
           typeof scope.excludeEnabled === 'boolean' &&
-          Array.isArray(scope.include) &&
-          Array.isArray(scope.exclude),
+          isValidScopeList(scope.include) &&
+          isValidScopeList(scope.exclude),
       );
 
     const cloneUpdateScope = (scope) => ({
@@ -673,6 +742,54 @@ window.__ModuleLoader__.load({
       include: [...scope.include],
       exclude: [...scope.exclude],
     });
+
+    const cloneConfig = (cfg) => ({
+      ...cfg,
+      updateScope: cloneUpdateScope(cfg.updateScope),
+    });
+
+    const isValidCanonicalConfig = (cfg) =>
+      Boolean(
+        cfg &&
+          typeof cfg === 'object' &&
+          !Array.isArray(cfg) &&
+          hasValidUpdateScope(cfg.updateScope) &&
+          !hasScopeListConflict(cfg.updateScope.include, cfg.updateScope.exclude) &&
+          typeof cfg.mode === 'string' &&
+          SCHEDULE_MODES.has(cfg.mode) &&
+          typeof cfg.dailyAt === 'string' &&
+          DAILY_AT_RE.test(cfg.dailyAt) &&
+          typeof cfg.intervalHours === 'number' &&
+          Number.isFinite(cfg.intervalHours) &&
+          cfg.intervalHours >= 1 &&
+          cfg.intervalHours <= 48 &&
+          typeof cfg.enabled === 'boolean' &&
+          typeof cfg.autoApply === 'boolean' &&
+          typeof cfg.popupEnabled === 'boolean' &&
+          (cfg.cooldownHours === null ||
+            (typeof cfg.cooldownHours === 'number' &&
+              Number.isFinite(cfg.cooldownHours) &&
+              cfg.cooldownHours >= 0 &&
+              cfg.cooldownHours <= 720)),
+      );
+
+    const normalizeLoadedConfig = (cfg) => {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) || !hasValidUpdateScope(cfg.updateScope)) {
+        return null;
+      }
+      const normalized = {
+        ...cfg,
+        mode: cfg.mode === undefined ? 'startup' : cfg.mode,
+        dailyAt: cfg.dailyAt === undefined ? '09:30' : cfg.dailyAt,
+        intervalHours: cfg.intervalHours === undefined ? 6 : cfg.intervalHours,
+        enabled: cfg.enabled === undefined ? true : cfg.enabled,
+        autoApply: cfg.autoApply === undefined ? true : cfg.autoApply,
+        popupEnabled: cfg.popupEnabled === undefined ? true : cfg.popupEnabled,
+        cooldownHours: cfg.cooldownHours === undefined ? null : cfg.cooldownHours,
+        updateScope: cloneUpdateScope(cfg.updateScope),
+      };
+      return isValidCanonicalConfig(normalized) ? normalized : null;
+    };
 
     const serializeUpdateScope = (scope) => JSON.stringify(cloneUpdateScope(scope));
 
@@ -733,6 +850,164 @@ window.__ModuleLoader__.load({
         if (!bSet.has(item)) return false;
       }
       return true;
+    };
+
+    const isConfigDirty = (saved, draft) => {
+      if (!saved || !draft) return false;
+      if (!hasValidUpdateScope(saved.updateScope) || !hasValidUpdateScope(draft.updateScope)) {
+        return true;
+      }
+      if (saved.mode !== draft.mode) return true;
+      if (saved.dailyAt !== draft.dailyAt) return true;
+      if (saved.intervalHours !== draft.intervalHours) return true;
+      if (saved.enabled !== draft.enabled) return true;
+      if (saved.autoApply !== draft.autoApply) return true;
+      if (saved.popupEnabled !== draft.popupEnabled) return true;
+      if (saved.cooldownHours !== draft.cooldownHours) return true;
+      if (saved.updateScope.mode !== draft.updateScope.mode) return true;
+      if (saved.updateScope.includeEnabled !== draft.updateScope.includeEnabled) return true;
+      if (saved.updateScope.excludeEnabled !== draft.updateScope.excludeEnabled) return true;
+      if (!sameStringSet(saved.updateScope.include, draft.updateScope.include)) return true;
+      if (!sameStringSet(saved.updateScope.exclude, draft.updateScope.exclude)) return true;
+      return false;
+    };
+
+    const parseFiniteNumberInput = (value) => {
+      if (typeof value === 'boolean' || value === null || value === undefined) return NaN;
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (!trimmed) return NaN;
+        const parsed = Number(trimmed);
+        return Number.isFinite(parsed) ? parsed : NaN;
+      }
+      return typeof value === 'number' && Number.isFinite(value) ? value : NaN;
+    };
+
+    const validateDraftForSave = (draft) => {
+      if (!draft || typeof draft !== 'object' || !hasValidUpdateScope(draft.updateScope)) {
+        return { ok: false, error: '当前设置缺少有效的更新范围配置' };
+      }
+      if (typeof draft.mode !== 'string' || !SCHEDULE_MODES.has(draft.mode)) {
+        return { ok: false, error: '检查时机设置无效' };
+      }
+      const dailyAtText = typeof draft.dailyAt === 'string' ? draft.dailyAt.trim() : '';
+      if (!DAILY_AT_RE.test(dailyAtText)) {
+        return { ok: false, error: '每天检查时间需为有效的 HH:MM 格式' };
+      }
+      const parsedInterval = parseFiniteNumberInput(draft.intervalHours);
+      if (!Number.isFinite(parsedInterval) || parsedInterval < 1 || parsedInterval > 48) {
+        return { ok: false, error: '检查间隔需填写 1–48 之间的小时数' };
+      }
+      let cooldownToSave = null;
+      if (draft.cooldownHours !== null) {
+        const parsedCooldown = parseFiniteNumberInput(draft.cooldownHours);
+        if (!Number.isFinite(parsedCooldown) || parsedCooldown < 0 || parsedCooldown > 720) {
+          return { ok: false, error: '新版本冷静期需填写 0–720 之间的小时数（0 表示不等待）' };
+        }
+        cooldownToSave = parsedCooldown;
+      }
+      const includeList = draft.updateScope.include;
+      const excludeSet = new Set(draft.updateScope.exclude);
+      for (const name of includeList) {
+        if (excludeSet.has(name)) {
+          return { ok: false, error: '同一插件不能同时存在于白名单和黑名单' };
+        }
+      }
+      return {
+        ok: true,
+        body: {
+          ...draft,
+          dailyAt: dailyAtText,
+          intervalHours: parsedInterval,
+          cooldownHours: cooldownToSave,
+          updateScope: cloneUpdateScope(draft.updateScope),
+        },
+      };
+    };
+
+    const isNonNegativeInteger = (value) =>
+      typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+    const classifyRunResponse = (payload, { autoApply } = {}) => {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return { ok: false, kind: 'error', message: '检查接口返回数据格式异常' };
+      }
+      if (payload.ok === false) {
+        if (typeof payload.error === 'string' && payload.error.trim()) {
+          return { ok: false, kind: 'error', message: payload.error.trim() };
+        }
+        if (typeof payload.skipped === 'string' && payload.skipped.trim()) {
+          return { ok: false, kind: 'skipped-error', message: payload.skipped.trim() };
+        }
+        if (payload.result && typeof payload.result === 'object' && typeof payload.result.note === 'string' && payload.result.note.trim()) {
+          return { ok: false, kind: 'error', message: payload.result.note.trim() };
+        }
+        return { ok: false, kind: 'error', message: '检查更新失败' };
+      }
+      if (payload.ok !== true) {
+        return { ok: false, kind: 'error', message: '检查接口返回状态异常' };
+      }
+      if (typeof payload.error === 'string' && payload.error.trim()) {
+        return { ok: false, kind: 'error', message: payload.error.trim() };
+      }
+      if (typeof payload.skipped === 'string' && payload.skipped.trim()) {
+        return { ok: true, kind: 'skipped', message: `已跳过：${payload.skipped.trim()}` };
+      }
+      if (!payload.result || typeof payload.result !== 'object' || Array.isArray(payload.result)) {
+        return { ok: false, kind: 'error', message: '检查接口未返回有效结果' };
+      }
+      const result = payload.result;
+      if (result.checked !== undefined && !isNonNegativeInteger(result.checked)) {
+        return { ok: false, kind: 'error', message: '检查结果统计数据异常' };
+      }
+      if (result.updatable !== undefined && !isNonNegativeInteger(result.updatable)) {
+        return { ok: false, kind: 'error', message: '检查结果统计数据异常' };
+      }
+      if (result.applied !== undefined && !Array.isArray(result.applied)) {
+        return { ok: false, kind: 'error', message: '检查结果统计数据异常' };
+      }
+      if (result.failed !== undefined && !Array.isArray(result.failed)) {
+        return { ok: false, kind: 'error', message: '检查结果统计数据异常' };
+      }
+      if (result.scope !== undefined && result.scope !== null) {
+        if (typeof result.scope !== 'object' || Array.isArray(result.scope)) {
+          return { ok: false, kind: 'error', message: '检查结果范围数据异常' };
+        }
+        if (result.scope.eligible !== undefined && !isNonNegativeInteger(result.scope.eligible)) {
+          return { ok: false, kind: 'error', message: '检查结果统计数据异常' };
+        }
+        if (result.scope.excluded !== undefined && !isNonNegativeInteger(result.scope.excluded)) {
+          return { ok: false, kind: 'error', message: '检查结果统计数据异常' };
+        }
+      }
+      if (result.scope && typeof result.scope === 'object' && result.scope.eligible === 0) {
+        const noteText =
+          typeof result.note === 'string' && result.note.trim() && !/已是最新/.test(result.note)
+            ? result.note.trim()
+            : '当前更新范围内没有需要检查的插件';
+        return { ok: true, kind: 'empty-scope', message: noteText };
+      }
+      if (!isNonNegativeInteger(result.checked)) {
+        return { ok: false, kind: 'error', message: '检查结果缺少有效的统计数据' };
+      }
+      const appliedCount = Array.isArray(result.applied) ? result.applied.length : 0;
+      const failedCount = Array.isArray(result.failed) ? result.failed.length : 0;
+      const updatableCount = result.updatable !== undefined ? result.updatable : 0;
+      const checkOnly =
+        autoApply === false ||
+        (Array.isArray(result.skipped) && result.skipped.some((item) => item && item.reason === 'autoApply=false'));
+      if (checkOnly && appliedCount === 0 && updatableCount > 0) {
+        const msg =
+          failedCount > 0
+            ? `检查 ${result.checked} 个，发现 ${updatableCount} 个可更新（只检查，不安装），失败 ${failedCount} 个`
+            : `检查 ${result.checked} 个，发现 ${updatableCount} 个可更新（只检查，不安装）`;
+        return { ok: true, kind: 'result', message: msg };
+      }
+      return {
+        ok: true,
+        kind: 'result',
+        message: `检查 ${result.checked} 个，更新 ${appliedCount} 个，失败 ${failedCount} 个`,
+      };
     };
 
     const isValidPreviewPayload = (payload, requestedScope) => {
@@ -882,11 +1157,29 @@ window.__ModuleLoader__.load({
       return null;
     };
 
-    const Card = ({ title, hint, children }) =>
+    const Card = ({ title, hint, headerExtra, children }) =>
       h(
         'section',
         { style: T.card },
-        title ? h('div', { style: T.cardTitle }, title) : null,
+        title && headerExtra
+          ? h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  margin: '14px 0 2px',
+                },
+              },
+              h('div', { style: { ...T.cardTitle, margin: 0 } }, title),
+              headerExtra,
+            )
+          : title
+            ? h('div', { style: T.cardTitle }, title)
+            : null,
         hint ? h('div', { style: T.cardHint }, hint) : null,
         children,
       );
@@ -1628,9 +1921,201 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function SaveAndRunConfirmDialog({
+      scope,
+      scopeKey,
+      preview,
+      autoApply,
+      busy,
+      onConfirm,
+      onCancel,
+    }) {
+      const titleId = 'dsh-save-run-confirm-title';
+      const dialogRef = useRef(null);
+      const cancelBtnRef = useRef(null);
+      const closedRef = useRef(false);
+
+      const cancelOnce = useCallback(() => {
+        if (busy || closedRef.current) return;
+        closedRef.current = true;
+        onCancel();
+      }, [busy, onCancel]);
+
+      const confirmOnce = useCallback(() => {
+        if (busy || closedRef.current) return;
+        closedRef.current = true;
+        onConfirm();
+      }, [busy, onConfirm]);
+
+      useEffect(() => {
+        if (cancelBtnRef.current && typeof cancelBtnRef.current.focus === 'function') {
+          cancelBtnRef.current.focus();
+        }
+      }, []);
+
+      const handleKeyDown = useCallback(
+        (event) => {
+          if (!event || event.defaultPrevented) return;
+          if (event.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            cancelOnce();
+            return;
+          }
+          if (event.key === 'Tab' && dialogRef.current && typeof dialogRef.current.querySelectorAll === 'function') {
+            const nodes = dialogRef.current.querySelectorAll(
+              'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            const focusable = Array.prototype.slice.call(nodes || []);
+            if (focusable.length === 0) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            if (event.shiftKey && active === first) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              if (typeof last.focus === 'function') last.focus();
+            } else if (!event.shiftKey && active === last) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              if (typeof first.focus === 'function') first.focus();
+            }
+          }
+        },
+        [cancelOnce],
+      );
+
+      useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+          if (typeof document.removeEventListener === 'function') {
+            document.removeEventListener('keydown', handleKeyDown);
+          }
+        };
+      }, [handleKeyDown]);
+
+      const isCurrentPreview = Boolean(preview && scopeKey && preview.scopeKey === scopeKey);
+      const hasValidCurrentPreview = Boolean(
+        isCurrentPreview && !preview.loading && !preview.error && isValidPreviewPayload(preview.data, scope),
+      );
+      let previewSummaryText;
+      if (isCurrentPreview && preview.loading) {
+        previewSummaryText = '正在获取预览…';
+      } else if (hasValidCurrentPreview) {
+        const includedCount =
+          typeof preview.data.included === 'number'
+            ? preview.data.included
+            : preview.data.plugins.filter((item) => item && item.included === true).length;
+        previewSummaryText =
+          includedCount > 0
+            ? `${includedCount} 个插件`
+            : '0 个插件（当前更新范围内没有需要检查的插件）';
+      } else if (isCurrentPreview && preview.error) {
+        previewSummaryText =
+          preview.errorStatus === 503
+            ? '当前无法获取预览（宿主不支持读取本地插件列表）'
+            : '当前无法获取预览（预览加载失败）';
+      } else {
+        previewSummaryText = '预览暂不可用或已过期，将以保存后的实际范围为准';
+      }
+
+      const installModeText = autoApply !== false ? '发现更新后自动安装' : '只检查，不安装';
+
+      return h(
+        'div',
+        { style: S.backdrop },
+        h(
+          'div',
+          {
+            ref: dialogRef,
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': titleId,
+            onKeyDown: handleKeyDown,
+            style: { ...T.dialogCard, width: 'min(480px, 100%)' },
+          },
+          h(
+            'div',
+            { style: T.dialogHeader },
+            h(
+              'div',
+              { style: T.dialogTitleRow },
+              h('div', { id: titleId, style: { ...S.title, marginBottom: 0 } }, '保存设置并检查更新？'),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: busy ? { ...T.dialogSmallBtn, ...T.btnDisabled } : T.dialogSmallBtn,
+                  'aria-label': '关闭',
+                  disabled: busy,
+                  onClick: cancelOnce,
+                },
+                '×',
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { style: T.confirmBody },
+            h('div', { style: { ...T.hint, marginTop: 0 } }, '当前设置有尚未保存的修改。保存成功后，将按新设置检查。'),
+            h(
+              'div',
+              { style: T.confirmSummary },
+              h(
+                'div',
+                { style: T.confirmSummaryRow },
+                h('div', { style: T.confirmSummaryLabel }, '更新模式'),
+                h('div', { style: T.confirmSummaryValue }, getScopeModeLabel(scope.mode)),
+              ),
+              h(
+                'div',
+                { style: T.confirmSummaryRow },
+                h('div', { style: T.confirmSummaryLabel }, '预计检查'),
+                h('div', { style: T.confirmSummaryValue }, previewSummaryText),
+              ),
+              h(
+                'div',
+                { style: { ...T.confirmSummaryRow, borderBottom: 'none' } },
+                h('div', { style: T.confirmSummaryLabel }, '安装方式'),
+                h('div', { style: T.confirmSummaryValue }, installModeText),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { style: T.dialogFooter },
+            h(
+              'div',
+              { style: T.dialogFooterActions },
+              h(
+                'button',
+                {
+                  ref: cancelBtnRef,
+                  type: 'button',
+                  style: busy ? { ...S.btn, ...T.btnDisabled } : S.btn,
+                  disabled: busy,
+                  onClick: cancelOnce,
+                },
+                '取消',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: busy ? { ...S.primary, ...T.btnDisabled } : S.primary,
+                  disabled: busy,
+                  onClick: confirmOnce,
+                },
+                '保存并检查',
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     function SettingsPage() {
       const [data, setData] = useState(null);
       const [form, setForm] = useState(null);
+      const [savedConfig, setSavedConfig] = useState(null);
       const [loadingConfig, setLoadingConfig] = useState(true);
       const [loadError, setLoadError] = useState(null);
       const [log, setLog] = useState([]);
@@ -1646,6 +2131,7 @@ window.__ModuleLoader__.load({
       });
       const [previewNonce, setPreviewNonce] = useState(0);
       const [activeListDialog, setActiveListDialog] = useState(null);
+      const [showRunConfirm, setShowRunConfirm] = useState(false);
 
       const hasFormRef = useRef(false);
       const busyRef = useRef(false);
@@ -1653,7 +2139,13 @@ window.__ModuleLoader__.load({
       const previewAbortRef = useRef(null);
       const manageIncludeBtnRef = useRef(null);
       const manageExcludeBtnRef = useRef(null);
+      const runNowBtnRef = useRef(null);
       const prevDialogRef = useRef(null);
+      const prevRunConfirmRef = useRef(false);
+      const pendingRunFocusRestoreRef = useRef(false);
+      const activeListDialogRef = useRef(null);
+      const showRunConfirmRef = useRef(false);
+      const deferPreviewRef = useRef(false);
 
       useEffect(() => {
         const prev = prevDialogRef.current;
@@ -1667,38 +2159,58 @@ window.__ModuleLoader__.load({
       }, [activeListDialog]);
 
       useEffect(() => {
+        const prev = prevRunConfirmRef.current;
+        prevRunConfirmRef.current = showRunConfirm;
+        if (showRunConfirm) {
+          pendingRunFocusRestoreRef.current = false;
+        } else if (prev) {
+          pendingRunFocusRestoreRef.current = true;
+        }
+        if (pendingRunFocusRestoreRef.current && !showRunConfirm && !busy && !busyRef.current && hasFormRef.current) {
+          pendingRunFocusRestoreRef.current = false;
+          if (runNowBtnRef.current && typeof runNowBtnRef.current.focus === 'function') {
+            runNowBtnRef.current.focus();
+          }
+        }
+      }, [showRunConfirm, busy]);
+
+      useEffect(() => {
         hasFormRef.current = Boolean(form);
       }, [form]);
 
-      const loadLog = useCallback(async () => {
+      const loadLog = useCallback(async (options = {}) => {
         try {
           const payload = await api('/log?limit=40');
           setLog(Array.isArray(payload && payload.entries) ? payload.entries : []);
         } catch (err) {
+          if (options && options.silent === true) return;
           setError(String(err && err.message ? err.message : err));
         }
       }, []);
 
-      const load = useCallback(async () => {
+      const load = useCallback(async (options = {}) => {
         try {
           const payload = await api('/status');
-          if (!payload || !payload.config || typeof payload.config !== 'object' || !hasValidUpdateScope(payload.config.updateScope)) {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.ok === false) {
+            throw new Error((payload && typeof payload.error === 'string' && payload.error.trim()) || '读取配置状态失败。');
+          }
+          const loadedConfig = normalizeLoadedConfig(payload.config);
+          if (!loadedConfig) {
             throw new Error('配置数据不完整，缺少有效的更新范围配置。');
           }
           setData(payload);
-          setForm((prev) => {
-            if (prev) return prev;
-            return {
-              ...payload.config,
-              updateScope: cloneUpdateScope(payload.config.updateScope),
-            };
-          });
+          setForm((prev) => prev || cloneConfig(loadedConfig));
+          setSavedConfig((prev) => prev || cloneConfig(loadedConfig));
+          hasFormRef.current = true;
           setLoadError(null);
           setLoadingConfig(false);
-          setError(null);
+          if (!(options && options.silent === true)) {
+            setError(null);
+          }
         } catch (err) {
           const message = String(err && err.message ? err.message : err);
           setLoadingConfig(false);
+          if (options && options.silent === true) return;
           if (!hasFormRef.current) {
             setLoadError(message);
           } else {
@@ -1722,6 +2234,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!scopeKey) return;
+        if (deferPreviewRef.current) return;
         let active = true;
         const seq = ++previewSeqRef.current;
         if (previewAbortRef.current) {
@@ -1796,7 +2309,10 @@ window.__ModuleLoader__.load({
         };
       }, [scopeKey, previewNonce]);
 
-      const patch = (next) => setForm((prev) => ({ ...(prev || {}), ...next }));
+      const patch = (next) => {
+        if (busyRef.current) return;
+        setForm((prev) => (prev ? { ...prev, ...next } : prev));
+      };
 
       const patchScope = (next) => {
         if (busyRef.current) return;
@@ -1817,15 +2333,18 @@ window.__ModuleLoader__.load({
       }, []);
 
       const openListDialog = useCallback((listType) => {
-        if (busyRef.current) return;
+        if (busyRef.current || showRunConfirmRef.current || activeListDialogRef.current) return;
+        activeListDialogRef.current = listType;
         setActiveListDialog(listType);
       }, []);
 
       const handleListDialogCancel = useCallback(() => {
+        activeListDialogRef.current = null;
         setActiveListDialog(null);
       }, []);
 
       const handleListDialogConfirm = useCallback((listType, nextList) => {
+        activeListDialogRef.current = null;
         setActiveListDialog(null);
         if (busyRef.current) return;
         setForm((prev) => {
@@ -1842,82 +2361,194 @@ window.__ModuleLoader__.load({
         });
       }, []);
 
-      const save = useCallback(async () => {
-        if (!form || busyRef.current) return;
-        let cooldownToSave = null;
-        if (form.cooldownHours !== null) {
-          const parsedCooldown = Number(form.cooldownHours);
-          if (form.cooldownHours === '' || !Number.isFinite(parsedCooldown) || parsedCooldown < 0 || parsedCooldown > 720) {
-            setNote(null);
-            setError('新版本冷静期需填写 0–720 之间的小时数（0 表示不等待）');
-            return;
-          }
-          cooldownToSave = parsedCooldown;
+      const saveDraftConfig = async (draftSnapshot) => {
+        const validation = validateDraftForSave(draftSnapshot);
+        if (!validation.ok) {
+          return { ok: false, stage: 'validate', error: validation.error };
         }
-        const prevScopeKey = hasValidUpdateScope(form.updateScope) ? serializeUpdateScope(form.updateScope) : null;
-        busyRef.current = true;
-        setBusy(true);
-        setNote(null);
-        setError(null);
+        let payload;
         try {
-          const payload = await api('/config', {
+          payload = await api('/config', {
             method: 'POST',
-            body: JSON.stringify({
-              ...form,
-              cooldownHours: cooldownToSave,
-              updateScope: cloneUpdateScope(form.updateScope),
-            }),
+            body: JSON.stringify(validation.body),
           });
-          if (!payload || !payload.config || !hasValidUpdateScope(payload.config.updateScope)) {
-            throw new Error('保存返回配置格式异常');
-          }
-          const nextConfig = {
-            ...payload.config,
-            updateScope: cloneUpdateScope(payload.config.updateScope),
+        } catch (err) {
+          return {
+            ok: false,
+            stage: 'request',
+            error: String(err && err.message ? err.message : err),
           };
-          setForm(nextConfig);
-          setNote(
-            typeof payload.config.cooldownHours === 'number'
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return { ok: false, stage: 'response', unconfirmed: true, error: '返回数据格式异常' };
+        }
+        if (payload.ok === false) {
+          return {
+            ok: false,
+            stage: 'response',
+            error:
+              typeof payload.error === 'string' && payload.error.trim()
+                ? payload.error.trim()
+                : '服务器拒绝保存设置',
+          };
+        }
+        if (payload.ok !== true) {
+          return { ok: false, stage: 'response', unconfirmed: true, error: '响应未确认保存成功' };
+        }
+        if (!isValidCanonicalConfig(payload.config)) {
+          return { ok: false, stage: 'response', unconfirmed: true, error: '保存返回配置格式异常' };
+        }
+        const canonical = cloneConfig(payload.config);
+        return {
+          ok: true,
+          config: canonical,
+          savedNote:
+            typeof canonical.cooldownHours === 'number'
               ? '已保存，冷静期已同步到当前 profile'
               : '已保存',
-          );
-          await load();
-          if (serializeUpdateScope(nextConfig.updateScope) === prevScopeKey) {
-            setPreviewNonce((n) => n + 1);
-          }
-        } catch (err) {
-          setError(String(err && err.message ? err.message : err));
-        } finally {
-          busyRef.current = false;
-          setBusy(false);
-        }
-      }, [form, load]);
+        };
+      };
 
-      const runNow = useCallback(async () => {
-        if (!form || busyRef.current) return;
-        busyRef.current = true;
-        setBusy(true);
-        setNote('正在检查…');
+      const executeRunCheck = async ({ autoApply }) => {
+        let payload;
         try {
-          const payload = await api('/run', { method: 'POST', body: '{}' });
-          const result = payload && payload.result;
-          setNote(
-            payload && payload.skipped
-              ? `跳过：${payload.skipped}`
-              : result
-                ? `检查 ${result.checked || 0} 个，更新 ${(result.applied || []).length} 个，失败 ${(result.failed || []).length} 个`
-                : '已完成',
-          );
-          await load();
-          await loadLog();
-          setPreviewNonce((n) => n + 1);
+          payload = await api('/run', { method: 'POST', body: '{}' });
         } catch (err) {
-          setError(String(err && err.message ? err.message : err));
-        } finally {
-          busyRef.current = false;
-          setBusy(false);
+          return {
+            ok: false,
+            kind: 'error',
+            message: String(err && err.message ? err.message : err),
+          };
         }
-      }, [form, load, loadLog]);
+        return classifyRunResponse(payload, { autoApply });
+      };
+
+      const runOperation = useCallback(
+        async (kind) => {
+          if (!form || busyRef.current) return;
+          const draftSnapshot = cloneConfig(form);
+          const prevScopeKey = hasValidUpdateScope(draftSnapshot.updateScope)
+            ? serializeUpdateScope(draftSnapshot.updateScope)
+            : null;
+
+          if (kind === 'save' || kind === 'save-and-run') {
+            const validation = validateDraftForSave(draftSnapshot);
+            if (!validation.ok) {
+              setNote(null);
+              setError(`保存失败：${validation.error}`);
+              return;
+            }
+          }
+
+          busyRef.current = true;
+          setBusy(true);
+          setError(null);
+          setNote(
+            kind === 'run'
+              ? '正在检查…'
+              : kind === 'save-and-run'
+                ? '正在保存设置…'
+                : null,
+          );
+
+          try {
+            let savedCanonical = null;
+            let savedNote = null;
+
+            if (kind === 'save' || kind === 'save-and-run') {
+              const saveRes = await saveDraftConfig(draftSnapshot);
+              if (!saveRes.ok) {
+                setNote(null);
+                setError(
+                  saveRes.unconfirmed
+                    ? kind === 'save-and-run'
+                      ? `无法确认保存结果，未启动检查：${saveRes.error}`
+                      : `保存失败：无法确认保存结果（${saveRes.error}）`
+                    : `保存失败：${saveRes.error}`,
+                );
+                return;
+              }
+              savedCanonical = saveRes.config;
+              savedNote = saveRes.savedNote;
+              const nextScopeKey = serializeUpdateScope(savedCanonical.updateScope);
+
+              if (kind === 'save-and-run') {
+                deferPreviewRef.current = true;
+              }
+              setForm(cloneConfig(savedCanonical));
+              setSavedConfig(cloneConfig(savedCanonical));
+
+              if (kind === 'save') {
+                setNote(savedNote);
+                await load({ silent: true });
+                if (nextScopeKey === prevScopeKey) {
+                  setPreviewNonce((n) => n + 1);
+                }
+                return;
+              }
+
+              setNote('设置已保存，正在检查…');
+            }
+
+            const activeAutoApply = savedCanonical
+              ? savedCanonical.autoApply !== false
+              : draftSnapshot.autoApply !== false;
+            const runRes = await executeRunCheck({ autoApply: activeAutoApply });
+
+            if (!runRes.ok) {
+              const detail = runRes.kind === 'skipped-error' ? `已跳过：${runRes.message}` : runRes.message;
+              if (kind === 'save-and-run') {
+                setNote(savedNote || '已保存');
+                setError(`设置已保存，但检查失败：${detail}`);
+              } else {
+                setNote(null);
+                setError(runRes.kind === 'skipped-error' ? detail : `检查失败：${detail}`);
+              }
+            } else {
+              setError(null);
+              setNote(kind === 'save-and-run' ? `已保存；${runRes.message}` : runRes.message);
+            }
+
+            await load({ silent: true });
+            await loadLog({ silent: true });
+            deferPreviewRef.current = false;
+            setPreviewNonce((n) => n + 1);
+          } finally {
+            deferPreviewRef.current = false;
+            busyRef.current = false;
+            setBusy(false);
+          }
+        },
+        [form, load, loadLog],
+      );
+
+      const handleSaveClick = useCallback(() => {
+        if (!form || busyRef.current || activeListDialogRef.current || showRunConfirmRef.current) return;
+        void runOperation('save');
+      }, [form, runOperation]);
+
+      const handleRunClick = useCallback(() => {
+        if (!form || busyRef.current || activeListDialogRef.current || showRunConfirmRef.current) return;
+        if (isConfigDirty(savedConfig, form)) {
+          showRunConfirmRef.current = true;
+          setShowRunConfirm(true);
+          return;
+        }
+        void runOperation('run');
+      }, [form, savedConfig, runOperation]);
+
+      const handleRunCancel = useCallback(() => {
+        if (busyRef.current) return;
+        showRunConfirmRef.current = false;
+        setShowRunConfirm(false);
+      }, []);
+
+      const handleRunConfirm = useCallback(() => {
+        if (!form || busyRef.current || !showRunConfirmRef.current) return;
+        showRunConfirmRef.current = false;
+        setShowRunConfirm(false);
+        void runOperation('save-and-run');
+      }, [form, runOperation]);
 
       const logSection = [
         h(
@@ -1952,10 +2583,19 @@ window.__ModuleLoader__.load({
         ),
       ];
 
+      const isDirty = isConfigDirty(savedConfig, form);
+      const unsavedBadgeTop = isDirty
+        ? h('span', { role: 'status', 'data-unsaved-notice': 'top', style: T.unsavedBadge }, '● 有未保存的修改')
+        : null;
+      const unsavedBadgeBottom = isDirty
+        ? h('span', { role: 'status', 'data-unsaved-notice': 'bottom', style: T.unsavedBadge }, '● 有未保存的修改')
+        : null;
+
       const introCard = h(
         Card,
         {
           title: '插件自动更新',
+          headerExtra: unsavedBadgeTop,
           hint:
             '按下方更新范围自动检查已安装插件的更新，并根据设置决定是否安装。新版本有冷静期，可在下方自定义；' +
             '刚发布的版本会晚一点才装得上。安装时插件正在使用（bundle-in-use）会失败，可在开机弹窗里一键处理。',
@@ -2061,9 +2701,13 @@ window.__ModuleLoader__.load({
             control: h(
               'select',
               {
-                style: T.select,
+                style: busy ? { ...T.select, ...T.btnDisabled } : T.select,
                 value: mode,
-                onChange: (event) => patch({ mode: event.target.value }),
+                disabled: busy,
+                onChange: (event) => {
+                  if (busy || busyRef.current) return;
+                  patch({ mode: event.target.value });
+                },
               },
               h('option', { value: 'startup' }, '每次打开 DSH'),
               h('option', { value: 'daily' }, '每天定时'),
@@ -2076,9 +2720,13 @@ window.__ModuleLoader__.load({
                 hint: '当地时间，到点后自动跑一轮。',
                 control: h('input', {
                   type: 'time',
-                  style: T.input,
-                  value: cfg.dailyAt || '09:30',
-                  onChange: (event) => patch({ dailyAt: event.target.value }),
+                  style: busy ? { ...T.input, ...T.btnDisabled } : T.input,
+                  value: cfg.dailyAt ?? '',
+                  disabled: busy,
+                  onChange: (event) => {
+                    if (busy || busyRef.current) return;
+                    patch({ dailyAt: event.target.value });
+                  },
                 }),
               })
             : null,
@@ -2092,9 +2740,23 @@ window.__ModuleLoader__.load({
                     type: 'number',
                     min: 1,
                     max: 48,
-                    style: T.input,
-                    value: cfg.intervalHours || 6,
-                    onChange: (event) => patch({ intervalHours: Number(event.target.value) || 6 }),
+                    style: busy ? { ...T.input, ...T.btnDisabled } : T.input,
+                    value:
+                      typeof cfg.intervalHours === 'number' && Number.isNaN(cfg.intervalHours)
+                        ? ''
+                        : (cfg.intervalHours ?? ''),
+                    disabled: busy,
+                    onChange: (event) => {
+                      if (busy || busyRef.current) return;
+                      const raw = event.target.value;
+                      const trimmed = typeof raw === 'string' ? raw.trim() : raw;
+                      if (trimmed === '') {
+                        patch({ intervalHours: '' });
+                      } else {
+                        const parsed = Number(trimmed);
+                        patch({ intervalHours: Number.isFinite(parsed) ? parsed : raw });
+                      }
+                    },
                   }),
                   h('span', { key: 'unit', style: T.unit }, '小时'),
                 ],
@@ -2206,11 +2868,24 @@ window.__ModuleLoader__.load({
                 min: 0,
                 max: 720,
                 step: 0.5,
-                style: T.input,
-                value: cfg.cooldownHours === null ? effectiveCooldown : (cfg.cooldownHours ?? ''),
+                style: busy ? { ...T.input, ...T.btnDisabled } : T.input,
+                disabled: busy,
+                value:
+                  cfg.cooldownHours === null
+                    ? effectiveCooldown
+                    : typeof cfg.cooldownHours === 'number' && Number.isNaN(cfg.cooldownHours)
+                      ? ''
+                      : (cfg.cooldownHours ?? ''),
                 onChange: (event) => {
-                  const value = event.target.value;
-                  patch({ cooldownHours: value === '' ? '' : Number(value) });
+                  if (busy || busyRef.current) return;
+                  const raw = event.target.value;
+                  const trimmed = typeof raw === 'string' ? raw.trim() : raw;
+                  if (trimmed === '') {
+                    patch({ cooldownHours: '' });
+                  } else {
+                    const parsed = Number(trimmed);
+                    patch({ cooldownHours: Number.isFinite(parsed) ? parsed : raw });
+                  }
                 },
               }),
               h('span', { key: 'unit', style: T.unit }, '小时'),
@@ -2221,6 +2896,8 @@ window.__ModuleLoader__.load({
             hint: '关掉后不再自动检查更新（手动「立即检查」仍然可用）。',
             control: h(Toggle, {
               checked: cfg.enabled !== false,
+              disabled: busy,
+              ariaLabel: '启用自动检查',
               onChange: (value) => patch({ enabled: value }),
             }),
           }),
@@ -2229,6 +2906,8 @@ window.__ModuleLoader__.load({
             hint: '关掉则只检查、不安装。',
             control: h(Toggle, {
               checked: cfg.autoApply !== false,
+              disabled: busy,
+              ariaLabel: '发现更新就自动安装',
               onChange: (value) => patch({ autoApply: value }),
             }),
           }),
@@ -2237,6 +2916,8 @@ window.__ModuleLoader__.load({
             hint: '当天第一次打开 DSH 时，弹窗列出已更新与失败的插件；点「稍后」当天不再弹。',
             control: h(Toggle, {
               checked: cfg.popupEnabled !== false,
+              disabled: busy,
+              ariaLabel: '开机弹窗汇报结果',
               onChange: (value) => patch({ popupEnabled: value }),
             }),
           }),
@@ -2251,9 +2932,29 @@ window.__ModuleLoader__.load({
             hint: note || '改动会写进 config.json，重载后仍然保留。',
             control: h(
               'div',
-              { style: { display: 'flex', gap: 8 } },
-              h('button', { style: S.btn, disabled: busy || !form, onClick: () => void runNow() }, '立即检查'),
-              h('button', { style: S.primary, disabled: busy || !form, onClick: () => void save() }, '保存'),
+              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              unsavedBadgeBottom,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  ref: runNowBtnRef,
+                  style: busy || !form ? { ...S.btn, ...T.btnDisabled } : S.btn,
+                  disabled: busy || !form,
+                  onClick: handleRunClick,
+                },
+                '立即检查',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: busy || !form ? { ...S.primary, ...T.btnDisabled } : S.primary,
+                  disabled: busy || !form,
+                  onClick: handleSaveClick,
+                },
+                '保存',
+              ),
             ),
           }),
           error
@@ -2276,6 +2977,17 @@ window.__ModuleLoader__.load({
               onRetryPreview: refreshPreview,
               onConfirm: handleListDialogConfirm,
               onCancel: handleListDialogCancel,
+            })
+          : null,
+        showRunConfirm && !activeListDialog
+          ? h(SaveAndRunConfirmDialog, {
+              scope,
+              scopeKey,
+              preview,
+              autoApply: cfg.autoApply !== false,
+              busy,
+              onConfirm: handleRunConfirm,
+              onCancel: handleRunCancel,
             })
           : null,
       );
