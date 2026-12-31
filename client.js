@@ -29,7 +29,9 @@ window.__ModuleLoader__.load({
       }
       if (!res.ok) {
         const message = (body && body.error) || `HTTP ${res.status}`;
-        throw new Error(message);
+        const err = new Error(message);
+        err.status = res.status;
+        throw err;
       }
       return body;
     }
@@ -315,6 +317,7 @@ window.__ModuleLoader__.load({
       row: {
         display: 'flex',
         alignItems: 'center',
+        flexWrap: 'wrap',
         gap: 16,
         padding: '13px 0',
         borderTop: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.08))',
@@ -331,11 +334,12 @@ window.__ModuleLoader__.load({
         marginTop: 3,
         lineHeight: 1.55,
       },
-      control: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 },
+      control: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' },
       select: {
         appearance: 'none',
         WebkitAppearance: 'none',
         minWidth: 128,
+        maxWidth: '100%',
         padding: '7px 30px 7px 12px',
         borderRadius: 8,
         border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.16))',
@@ -383,6 +387,182 @@ window.__ModuleLoader__.load({
         overflow: 'auto',
         whiteSpace: 'pre-wrap',
       },
+      notice: {
+        fontSize: 12.5,
+        lineHeight: 1.55,
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(255,255,255,0.06))',
+        border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1))',
+        borderRadius: 8,
+        padding: '8px 10px',
+        margin: '0 0 12px',
+      },
+      warnNotice: {
+        fontSize: 12.5,
+        lineHeight: 1.55,
+        color: 'var(--dsw-alias-state-warn-primary, #d29922)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(210,153,34,0.1))',
+        border: '1px solid var(--dsw-alias-state-warn-primary, rgba(210,153,34,0.4))',
+        borderRadius: 8,
+        padding: '8px 10px',
+        margin: '0 0 12px',
+      },
+      errorNotice: {
+        fontSize: 12.5,
+        lineHeight: 1.55,
+        color: 'var(--dsw-alias-state-error-primary, #f85149)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(248,81,73,0.1))',
+        border: '1px solid var(--dsw-alias-state-error-primary, rgba(248,81,73,0.4))',
+        borderRadius: 8,
+        padding: '8px 10px',
+        margin: '0 0 12px',
+      },
+      btnDisabled: {
+        opacity: 0.5,
+        cursor: 'not-allowed',
+      },
+      previewWrap: {
+        borderTop: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.08))',
+        padding: '13px 0 14px',
+      },
+      previewHeader: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        flexWrap: 'wrap',
+      },
+      previewSummary: {
+        fontSize: 13,
+        color: 'var(--dsw-alias-label-primary, #e8eaed)',
+        marginTop: 6,
+        lineHeight: 1.55,
+      },
+      previewToggle: {
+        background: 'none',
+        border: 'none',
+        padding: '4px 0',
+        marginTop: 4,
+        color: 'var(--dsw-alias-brand-primary, #4c8dff)',
+        fontSize: 12.5,
+        fontFamily: 'inherit',
+        cursor: 'pointer',
+      },
+      previewList: {
+        marginTop: 8,
+        maxHeight: 280,
+        overflowY: 'auto',
+        background: 'var(--dsw-alias-bg-base, rgba(0,0,0,0.16))',
+        border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.08))',
+        borderRadius: 8,
+        padding: '8px 10px',
+      },
+      previewGroupTitle: {
+        fontSize: 12,
+        fontWeight: 600,
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        margin: '6px 0 4px',
+      },
+      previewItem: {
+        display: 'flex',
+        alignItems: 'flex-start',
+        justifyContent: 'space-between',
+        gap: 12,
+        flexWrap: 'wrap',
+        padding: '6px 0',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
+        fontSize: 12.5,
+        lineHeight: 1.5,
+      },
+      previewItemMain: {
+        minWidth: 0,
+        flex: '1 1 200px',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      },
+      previewItemName: {
+        fontSize: 11.5,
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      },
+      previewItemReason: {
+        fontSize: 12,
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        textAlign: 'right',
+        flexShrink: 0,
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      },
+    };
+
+    const SCOPE_MODE_OPTIONS = [
+      { value: 'all', label: '全部插件' },
+      { value: 'enabled', label: '跟随 DSH 启用状态' },
+      { value: 'allowlist', label: '仅更新白名单插件' },
+      { value: 'blocklist', label: '排除黑名单插件' },
+    ];
+    const SCOPE_MODES = new Set(SCOPE_MODE_OPTIONS.map((item) => item.value));
+    // 名单管理弹窗在 UI-2 阶段接入，与开关锁定状态解耦。
+    const LIST_MANAGER_READY = false;
+
+    const hasValidUpdateScope = (scope) =>
+      Boolean(
+        scope &&
+          typeof scope === 'object' &&
+          !Array.isArray(scope) &&
+          typeof scope.mode === 'string' &&
+          SCOPE_MODES.has(scope.mode) &&
+          typeof scope.includeEnabled === 'boolean' &&
+          typeof scope.excludeEnabled === 'boolean' &&
+          Array.isArray(scope.include) &&
+          Array.isArray(scope.exclude),
+      );
+
+    const cloneUpdateScope = (scope) => ({
+      mode: scope.mode,
+      includeEnabled: scope.includeEnabled === true,
+      excludeEnabled: scope.excludeEnabled === true,
+      include: [...scope.include],
+      exclude: [...scope.exclude],
+    });
+
+    const serializeUpdateScope = (scope) => JSON.stringify(cloneUpdateScope(scope));
+
+    const getScopeSwitchState = (scope) => {
+      if (scope.mode === 'all') {
+        return { includeChecked: false, includeLocked: true, excludeChecked: false, excludeLocked: true };
+      }
+      if (scope.mode === 'allowlist') {
+        return { includeChecked: true, includeLocked: true, excludeChecked: false, excludeLocked: true };
+      }
+      if (scope.mode === 'blocklist') {
+        return { includeChecked: false, includeLocked: true, excludeChecked: true, excludeLocked: true };
+      }
+      return {
+        includeChecked: scope.includeEnabled === true,
+        includeLocked: false,
+        excludeChecked: scope.excludeEnabled === true,
+        excludeLocked: false,
+      };
+    };
+
+    const getScopeModeHint = (mode) => {
+      if (mode === 'enabled') return '默认只检查 DSH 中已启用的插件。';
+      if (mode === 'allowlist') return '只检查白名单中的插件，包括已停用的插件。';
+      if (mode === 'blocklist') return '检查除黑名单以外的所有插件，包括已停用的插件。';
+      return '检查所有支持更新的已安装插件，包括已停用的插件。';
+    };
+
+    const formatScopeReason = (reason, scopeMode) => {
+      if (reason === 'all') return scopeMode === 'blocklist' ? '未被黑名单排除' : '全部插件模式';
+      if (reason === 'enabled') return '已在 DSH 中启用';
+      if (reason === 'disabled') return '已在 DSH 中停用';
+      if (reason === 'allowlist') return '位于白名单';
+      if (reason === 'not-allowlisted') return '不在白名单中';
+      if (reason === 'blocklist') return '位于黑名单';
+      if (reason === 'unknown-state') return '无法确定启用状态，已跳过';
+      return reason ? `其他原因（${String(reason)}）` : '未提供原因';
     };
 
     const Card = ({ title, hint, children }) =>
@@ -408,14 +588,21 @@ window.__ModuleLoader__.load({
       );
 
     // 原生风格开关：44×24 圆角胶囊 + 18px 圆点。
-    const Toggle = ({ checked, onChange }) =>
+    const Toggle = ({ checked, onChange, disabled = false, ariaLabel, title }) =>
       h(
         'button',
         {
           type: 'button',
           role: 'switch',
+          disabled: Boolean(disabled),
           'aria-checked': checked ? 'true' : 'false',
-          onClick: () => onChange(!checked),
+          'aria-disabled': disabled ? 'true' : undefined,
+          'aria-label': ariaLabel || undefined,
+          title: title || undefined,
+          onClick: () => {
+            if (disabled) return;
+            onChange(!checked);
+          },
           style: {
             position: 'relative',
             width: 44,
@@ -423,7 +610,8 @@ window.__ModuleLoader__.load({
             borderRadius: 999,
             border: 'none',
             padding: 0,
-            cursor: 'pointer',
+            cursor: disabled ? 'not-allowed' : 'pointer',
+            opacity: disabled ? 0.55 : 1,
             background: checked
               ? 'var(--dsw-alias-brand-primary, #4c8dff)'
               : 'var(--dsw-alias-bg-layer-2, rgba(255,255,255,0.16))',
@@ -447,13 +635,223 @@ window.__ModuleLoader__.load({
         }),
       );
 
+    function ScopePreview({ preview, scopeMode, scopeKey, onRefresh }) {
+      const [expanded, setExpanded] = useState(false);
+      const isCurrent = Boolean(preview && scopeKey && preview.scopeKey === scopeKey);
+      const isPending = !isCurrent || Boolean(preview.loading);
+      const data = isCurrent && preview.data ? preview.data : null;
+      const error = isCurrent && preview.error ? preview.error : null;
+      const errorStatus = isCurrent ? preview.errorStatus : null;
+      const plugins = data && Array.isArray(data.plugins) ? data.plugins : [];
+      const uninstalled = data && Array.isArray(data.uninstalled) ? data.uninstalled : [];
+      const includedList = plugins.filter((item) => item && item.included === true);
+      const excludedList = plugins.filter((item) => item && item.included !== true);
+      const unknownCount = plugins.filter((item) => item && item.reason === 'unknown-state').length;
+      const hasDetails = plugins.length > 0 || uninstalled.length > 0;
+
+      const renderPluginRow = (item, index) => {
+        const name = item && item.name ? String(item.name) : '';
+        const title = item && typeof item.title === 'string' && item.title.trim() ? item.title.trim() : name;
+        const metaParts = [];
+        if (item && item.version) metaParts.push(`v${item.version}`);
+        if (item && item.enabled === true) metaParts.push('已启用');
+        else if (item && item.enabled === false) metaParts.push('已停用');
+        else if (item && item.reason === 'unknown-state') metaParts.push('状态未知');
+
+        return h(
+          'div',
+          { key: `${name}-${index}`, style: T.previewItem },
+          h(
+            'div',
+            { style: T.previewItemMain },
+            h(
+              'div',
+              null,
+              title,
+              metaParts.length
+                ? h('span', { style: { ...T.previewItemName, marginLeft: 8 } }, metaParts.join(' · '))
+                : null,
+            ),
+            title !== name ? h('div', { style: T.previewItemName }, name) : null,
+          ),
+          h('div', { style: T.previewItemReason }, formatScopeReason(item && item.reason, scopeMode)),
+        );
+      };
+
+      const renderUninstalledRow = (item, index) => {
+        const name = item && item.name ? String(item.name) : '';
+        const listLabel =
+          item && item.list === 'include'
+            ? '白名单 · 未安装'
+            : item && item.list === 'exclude'
+              ? '黑名单 · 未安装'
+              : '未安装';
+        return h(
+          'div',
+          { key: `uninstalled-${name}-${index}`, style: T.previewItem },
+          h('div', { style: T.previewItemMain }, name),
+          h('div', { style: T.previewItemReason }, listLabel),
+        );
+      };
+
+      let body = null;
+      if (isPending && !data) {
+        body = h('div', { style: { ...T.hint, marginTop: 8 } }, '正在读取本地插件信息…');
+      } else if (error && errorStatus === 503) {
+        body = h(
+          'div',
+          { style: { ...T.warnNotice, marginTop: 8 } },
+          h('div', null, '当前 DSH 版本无法读取本地插件列表。请升级 DSH，或使用「全部插件」模式。'),
+          h(
+            'div',
+            { style: { marginTop: 4 } },
+            '当前宿主下，除「全部插件」以外的受限模式可能暂停自动检查。切换模式不会清空已保存的名单。',
+          ),
+          h(
+            'div',
+            { style: { marginTop: 8 } },
+            h('button', { type: 'button', style: S.btn, onClick: onRefresh }, '重试'),
+          ),
+        );
+      } else if (error) {
+        body = h(
+          'div',
+          { style: { ...T.errorNotice, marginTop: 8 } },
+          h('div', null, `更新范围预览失败：${error}`),
+          h(
+            'div',
+            { style: { marginTop: 8 } },
+            h('button', { type: 'button', style: S.btn, onClick: onRefresh }, '重新加载'),
+          ),
+        );
+      } else if (data) {
+        const total = typeof data.total === 'number' ? data.total : plugins.length;
+        const included = typeof data.included === 'number' ? data.included : includedList.length;
+        const excluded = typeof data.excluded === 'number' ? data.excluded : excludedList.length;
+        const summaryParts = [`${included} 个参与检查`, `${excluded} 个跳过`];
+        if (uninstalled.length > 0) summaryParts.push(`${uninstalled.length} 个未安装`);
+
+        body = h(
+          'div',
+          null,
+          total === 0
+            ? h(
+                'div',
+                { style: T.previewSummary },
+                '当前没有支持更新的已安装插件。',
+                uninstalled.length > 0 ? `（${uninstalled.length} 个未安装）` : null,
+                isPending ? '（正在刷新…）' : null,
+              )
+            : h(
+                'div',
+                { style: T.previewSummary },
+                summaryParts.join(' · '),
+                isPending ? '（正在刷新…）' : null,
+              ),
+          total > 0 && included === 0
+            ? h('div', { style: { ...T.hint, marginTop: 4 } }, '当前更新范围内没有需要检查的插件。')
+            : null,
+          unknownCount > 0
+            ? h(
+                'div',
+                { style: { ...T.warnNotice, marginTop: 8 } },
+                `⚠ 有 ${unknownCount} 个插件无法确定启用状态，已跳过检查。`,
+              )
+            : null,
+          hasDetails
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  style: T.previewToggle,
+                  'aria-expanded': expanded ? 'true' : 'false',
+                  onClick: () => setExpanded((prev) => !prev),
+                },
+                expanded ? '▾ 收起插件详情' : '▸ 查看插件详情',
+              )
+            : null,
+          hasDetails && expanded
+            ? h(
+                'div',
+                { style: T.previewList },
+                includedList.length
+                  ? h(
+                      'div',
+                      null,
+                      h('div', { style: { ...T.previewGroupTitle, marginTop: 0 } }, `参与检查（${includedList.length}）`),
+                      includedList.map(renderPluginRow),
+                    )
+                  : null,
+                excludedList.length
+                  ? h(
+                      'div',
+                      null,
+                      h('div', { style: T.previewGroupTitle }, `跳过检查（${excludedList.length}）`),
+                      excludedList.map(renderPluginRow),
+                    )
+                  : null,
+                uninstalled.length
+                  ? h(
+                      'div',
+                      null,
+                      h('div', { style: T.previewGroupTitle }, `未安装（${uninstalled.length}）`),
+                      uninstalled.map(renderUninstalledRow),
+                    )
+                  : null,
+              )
+            : null,
+        );
+      }
+
+      return h(
+        'div',
+        { style: T.previewWrap },
+        h(
+          'div',
+          { style: T.previewHeader },
+          h('div', { style: T.label }, '更新范围预览'),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: T.linkBtn,
+              'aria-label': '刷新更新范围预览',
+              disabled: isPending,
+              onClick: onRefresh,
+            },
+            '刷新',
+          ),
+        ),
+        body,
+        h('div', { style: { ...T.hint, marginTop: 8 } }, '仅使用本地插件信息，不查询远程版本。'),
+      );
+    }
+
     function SettingsPage() {
       const [data, setData] = useState(null);
       const [form, setForm] = useState(null);
+      const [loadingConfig, setLoadingConfig] = useState(true);
+      const [loadError, setLoadError] = useState(null);
       const [log, setLog] = useState([]);
       const [busy, setBusy] = useState(false);
       const [note, setNote] = useState(null);
       const [error, setError] = useState(null);
+      const [preview, setPreview] = useState({
+        loading: false,
+        data: null,
+        scopeKey: null,
+        error: null,
+        errorStatus: null,
+      });
+      const [previewNonce, setPreviewNonce] = useState(0);
+
+      const hasFormRef = useRef(false);
+      const previewSeqRef = useRef(0);
+      const previewAbortRef = useRef(null);
+
+      useEffect(() => {
+        hasFormRef.current = Boolean(form);
+      }, [form]);
 
       const loadLog = useCallback(async () => {
         try {
@@ -467,53 +865,176 @@ window.__ModuleLoader__.load({
       const load = useCallback(async () => {
         try {
           const payload = await api('/status');
+          if (!payload || !payload.config || typeof payload.config !== 'object' || !hasValidUpdateScope(payload.config.updateScope)) {
+            throw new Error('配置数据不完整，缺少有效的更新范围配置。');
+          }
           setData(payload);
           setForm((prev) => {
             if (prev) return prev;
-            const effective =
-              payload && payload.cooldown && typeof payload.cooldown.hours === 'number'
-                ? payload.cooldown.hours
-                : 6;
             return {
               ...payload.config,
-              cooldownHours:
-                payload.config && typeof payload.config.cooldownHours === 'number'
-                  ? payload.config.cooldownHours
-                  : effective,
+              updateScope: cloneUpdateScope(payload.config.updateScope),
             };
           });
+          setLoadError(null);
+          setLoadingConfig(false);
           setError(null);
         } catch (err) {
-          setError(String(err && err.message ? err.message : err));
+          const message = String(err && err.message ? err.message : err);
+          setLoadingConfig(false);
+          if (!hasFormRef.current) {
+            setLoadError(message);
+          } else {
+            setError(message);
+          }
         }
       }, []);
+
+      const reloadConfig = useCallback(() => {
+        setLoadingConfig(true);
+        setLoadError(null);
+        void load();
+      }, [load]);
 
       useEffect(() => {
         void load();
         void loadLog();
       }, [load, loadLog]);
 
+      const scopeKey = form && hasValidUpdateScope(form.updateScope) ? serializeUpdateScope(form.updateScope) : null;
+
+      useEffect(() => {
+        if (!scopeKey) return;
+        let active = true;
+        const seq = ++previewSeqRef.current;
+        if (previewAbortRef.current) {
+          try {
+            previewAbortRef.current.abort();
+          } catch {
+            /* ignore */
+          }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        previewAbortRef.current = controller;
+
+        setPreview((prev) =>
+          prev.scopeKey === scopeKey
+            ? { ...prev, loading: true, error: null, errorStatus: null }
+            : { loading: true, data: null, scopeKey, error: null, errorStatus: null },
+        );
+
+        const init = {
+          method: 'POST',
+          body: JSON.stringify({ updateScope: JSON.parse(scopeKey) }),
+        };
+        if (controller) init.signal = controller.signal;
+
+        api('/scope/preview', init)
+          .then((payload) => {
+            if (!active || previewSeqRef.current !== seq) return;
+            if (!payload || payload.ok !== true || !Array.isArray(payload.plugins)) {
+              setPreview({
+                loading: false,
+                data: null,
+                scopeKey,
+                error: '预览返回数据格式异常',
+                errorStatus: null,
+              });
+              return;
+            }
+            setPreview({
+              loading: false,
+              data: payload,
+              scopeKey,
+              error: null,
+              errorStatus: null,
+            });
+          })
+          .catch((err) => {
+            if (!active || previewSeqRef.current !== seq) return;
+            if (err && err.name === 'AbortError') return;
+            setPreview({
+              loading: false,
+              data: null,
+              scopeKey,
+              error: String(err && err.message ? err.message : err),
+              errorStatus: err && typeof err.status === 'number' ? err.status : null,
+            });
+          });
+
+        return () => {
+          active = false;
+          previewSeqRef.current += 1;
+          if (controller) {
+            try {
+              controller.abort();
+            } catch {
+              /* ignore */
+            }
+          }
+          if (previewAbortRef.current === controller) {
+            previewAbortRef.current = null;
+          }
+        };
+      }, [scopeKey, previewNonce]);
+
       const patch = (next) => setForm((prev) => ({ ...(prev || {}), ...next }));
+
+      const patchScope = (next) =>
+        setForm((prev) => {
+          if (!prev || !hasValidUpdateScope(prev.updateScope)) return prev;
+          return {
+            ...prev,
+            updateScope: {
+              ...cloneUpdateScope(prev.updateScope),
+              ...next,
+            },
+          };
+        });
+
+      const refreshPreview = useCallback(() => {
+        setPreviewNonce((n) => n + 1);
+      }, []);
 
       const save = useCallback(async () => {
         if (!form) return;
-        const cooldownHours = Number(form.cooldownHours);
-        if (!Number.isFinite(cooldownHours) || cooldownHours < 0 || cooldownHours > 720) {
-          setNote(null);
-          setError('新版本冷静期需填写 0–720 之间的小时数（0 表示不等待）');
-          return;
+        let cooldownToSave = null;
+        if (form.cooldownHours !== null) {
+          const parsedCooldown = Number(form.cooldownHours);
+          if (form.cooldownHours === '' || !Number.isFinite(parsedCooldown) || parsedCooldown < 0 || parsedCooldown > 720) {
+            setNote(null);
+            setError('新版本冷静期需填写 0–720 之间的小时数（0 表示不等待）');
+            return;
+          }
+          cooldownToSave = parsedCooldown;
         }
+        const prevScopeKey = hasValidUpdateScope(form.updateScope) ? serializeUpdateScope(form.updateScope) : null;
         setBusy(true);
         setNote(null);
         setError(null);
         try {
           const payload = await api('/config', {
             method: 'POST',
-            body: JSON.stringify({ ...form, cooldownHours }),
+            body: JSON.stringify({
+              ...form,
+              cooldownHours: cooldownToSave,
+              updateScope: cloneUpdateScope(form.updateScope),
+            }),
           });
-          setForm({ ...payload.config });
-          setNote('已保存，冷静期已同步到当前 profile');
+          const nextConfig = {
+            ...payload.config,
+            updateScope: cloneUpdateScope(payload.config.updateScope),
+          };
+          setForm(nextConfig);
+          setNote(
+            typeof payload.config.cooldownHours === 'number'
+              ? '已保存，冷静期已同步到当前 profile'
+              : '已保存',
+          );
           await load();
+          if (serializeUpdateScope(nextConfig.updateScope) === prevScopeKey) {
+            setPreviewNonce((n) => n + 1);
+          }
         } catch (err) {
           setError(String(err && err.message ? err.message : err));
         } finally {
@@ -522,6 +1043,7 @@ window.__ModuleLoader__.load({
       }, [form, load]);
 
       const runNow = useCallback(async () => {
+        if (!form) return;
         setBusy(true);
         setNote('正在检查…');
         try {
@@ -536,14 +1058,85 @@ window.__ModuleLoader__.load({
           );
           await load();
           await loadLog();
+          setPreviewNonce((n) => n + 1);
         } catch (err) {
           setError(String(err && err.message ? err.message : err));
         } finally {
           setBusy(false);
         }
-      }, [load, loadLog]);
+      }, [form, load, loadLog]);
 
-      const cfg = form || {};
+      const logSection = [
+        h(
+          'div',
+          { key: 'log-header', style: { display: 'flex', alignItems: 'baseline', gap: 12, margin: '18px 2px 8px' } },
+          h('div', { style: { ...T.cardTitle, margin: 0 } }, '更新日志'),
+          h(
+            'button',
+            { style: T.linkBtn, onClick: () => void loadLog() },
+            '刷新',
+          ),
+          data && data.state
+            ? h(
+                'div',
+                { style: { ...T.hint, marginTop: 0, marginLeft: 'auto' } },
+                `上次检查 ${fmtTime(data.state.lastCheckAt) || '从未'}　·　今天 ${data.state.lastDay || '-'}` +
+                  (data.desktop && data.desktop.isDesktop ? '' : '　·　当前不是桌面端，一键重启不可用'),
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { key: 'log-body', style: T.log },
+          log.length
+            ? log
+                .map(
+                  (entry) =>
+                    `${fmtTime(entry.at)}  ${entry.level === 'error' ? '✗' : entry.level === 'warn' ? '!' : '·'} ${entry.message || entry.event}`,
+                )
+                .join('\n')
+            : '（还没有记录）',
+        ),
+      ];
+
+      const introCard = h(
+        Card,
+        {
+          title: '插件自动更新',
+          hint:
+            '按下方更新范围自动检查已安装插件的更新，并根据设置决定是否安装。新版本有冷静期，可在下方自定义；' +
+            '刚发布的版本会晚一点才装得上。安装时插件正在使用（bundle-in-use）会失败，可在开机弹窗里一键处理。',
+        },
+        null,
+      );
+
+      if (!form) {
+        return h(
+          'div',
+          { style: { color: 'var(--dsw-alias-label-primary, #e8eaed)', paddingBottom: 8 } },
+          introCard,
+          h(
+            Card,
+            { title: loadingConfig ? '正在读取配置' : '配置读取失败' },
+            loadingConfig
+              ? h(Row, {
+                  first: true,
+                  label: '正在读取当前设置…',
+                  hint: '读取完成后将显示更新范围与其他设置。',
+                  control: null,
+                })
+              : h(Row, {
+                  first: true,
+                  label: '无法读取设置',
+                  hint: loadError || '未获取到有效配置。为避免覆盖原配置，已禁止保存与立即检查。',
+                  control: h('button', { type: 'button', style: S.btn, onClick: reloadConfig }, '重新加载'),
+                }),
+          ),
+          ...logSection,
+        );
+      }
+
+      const cfg = form;
       const mode = cfg.mode || 'startup';
       const modeHint =
         mode === 'startup'
@@ -551,21 +1144,53 @@ window.__ModuleLoader__.load({
           : mode === 'daily'
             ? '每天到点后的第一轮检查；当天已经检查过就不再重复。'
             : '距上次检查满 N 小时后，下个复查周期自动跑一轮。';
+      const scope = cfg.updateScope;
+      const sw = getScopeSwitchState(scope);
+      const effectiveCooldown =
+        data && data.cooldown && typeof data.cooldown.hours === 'number'
+          ? data.cooldown.hours
+          : 6;
+
+      const includeHintParts = [];
+      if (scope.mode === 'all') {
+        includeHintParts.push('当前模式不使用白名单。');
+      } else {
+        includeHintParts.push('白名单生效时，即使插件已停用，也会参与检查。');
+      }
+      if (sw.includeLocked) includeHintParts.push('由当前模式决定。');
+      if (scope.mode === 'enabled' && scope.includeEnabled && scope.include.length === 0) {
+        includeHintParts.push('白名单为空，不会额外加入插件。');
+      }
+
+      const excludeHintParts = [];
+      if (scope.mode === 'all') {
+        excludeHintParts.push('当前模式不使用黑名单。');
+      } else {
+        excludeHintParts.push('黑名单生效时，即使插件已启用，也会跳过检查。');
+      }
+      if (sw.excludeLocked) excludeHintParts.push('由当前模式决定。');
+      if (scope.mode === 'enabled' && scope.excludeEnabled && scope.exclude.length === 0) {
+        excludeHintParts.push('黑名单为空，不会额外排除插件。');
+      }
+
+      let scopeEmptyNotice = null;
+      if (scope.mode === 'allowlist' && scope.include.length === 0) {
+        scopeEmptyNotice = h('div', { style: T.warnNotice }, '⚠ 白名单为空，当前不会检查任何插件。');
+      } else if (scope.mode === 'blocklist' && scope.exclude.length === 0) {
+        scopeEmptyNotice = h('div', { style: T.notice }, '黑名单为空，当前将检查全部支持更新的插件。');
+      } else if (
+        scope.mode === 'enabled' &&
+        (!scope.includeEnabled || scope.include.length === 0) &&
+        (!scope.excludeEnabled || scope.exclude.length === 0)
+      ) {
+        scopeEmptyNotice = h('div', { style: T.notice }, '当前仅检查已启用的插件。');
+      }
 
       return h(
         'div',
         { style: { color: 'var(--dsw-alias-label-primary, #e8eaed)', paddingBottom: 8 } },
 
-        h(
-          Card,
-          {
-            title: '插件自动更新',
-            hint:
-              '自动检查插件市场里已安装插件的更新并在后台安装。新版本有冷静期，可在下方自定义；' +
-              '刚发布的版本会晚一点才装得上。安装时插件正在使用（bundle-in-use）会失败，可在开机弹窗里一键处理。',
-          },
-          null,
-        ),
+        introCard,
 
         h(
           Card,
@@ -620,6 +1245,84 @@ window.__ModuleLoader__.load({
 
         h(
           Card,
+          { title: '更新范围' },
+          h(Row, {
+            first: true,
+            label: '更新模式',
+            hint: getScopeModeHint(scope.mode),
+            control: h(
+              'select',
+              {
+                style: T.select,
+                value: scope.mode,
+                onChange: (event) => patchScope({ mode: event.target.value }),
+              },
+              SCOPE_MODE_OPTIONS.map((opt) => h('option', { key: opt.value, value: opt.value }, opt.label)),
+            ),
+          }),
+          h(Row, {
+            label: `白名单（${scope.include.length}）`,
+            hint: includeHintParts.join(' '),
+            control: [
+              h(
+                'button',
+                {
+                  key: 'manage-include',
+                  type: 'button',
+                  style: LIST_MANAGER_READY ? S.btn : { ...S.btn, ...T.btnDisabled },
+                  disabled: !LIST_MANAGER_READY,
+                  'aria-label': '管理白名单',
+                  title: LIST_MANAGER_READY ? undefined : '名单管理弹窗将在下一阶段接入',
+                },
+                '管理',
+              ),
+              h(Toggle, {
+                key: 'toggle-include',
+                checked: sw.includeChecked,
+                disabled: sw.includeLocked,
+                ariaLabel: sw.includeLocked ? '白名单开关（由当前模式决定）' : '白名单开关',
+                title: sw.includeLocked ? '由当前模式决定' : undefined,
+                onChange: (value) => patchScope({ includeEnabled: value }),
+              }),
+            ],
+          }),
+          h(Row, {
+            label: `黑名单（${scope.exclude.length}）`,
+            hint: excludeHintParts.join(' '),
+            control: [
+              h(
+                'button',
+                {
+                  key: 'manage-exclude',
+                  type: 'button',
+                  style: LIST_MANAGER_READY ? S.btn : { ...S.btn, ...T.btnDisabled },
+                  disabled: !LIST_MANAGER_READY,
+                  'aria-label': '管理黑名单',
+                  title: LIST_MANAGER_READY ? undefined : '名单管理弹窗将在下一阶段接入',
+                },
+                '管理',
+              ),
+              h(Toggle, {
+                key: 'toggle-exclude',
+                checked: sw.excludeChecked,
+                disabled: sw.excludeLocked,
+                ariaLabel: sw.excludeLocked ? '黑名单开关（由当前模式决定）' : '黑名单开关',
+                title: sw.excludeLocked ? '由当前模式决定' : undefined,
+                onChange: (value) => patchScope({ excludeEnabled: value }),
+              }),
+            ],
+          }),
+          scopeEmptyNotice,
+          h(ScopePreview, {
+            preview,
+            scopeMode: scope.mode,
+            scopeKey,
+            onRefresh: refreshPreview,
+          }),
+        ),
+
+        h(
+          Card,
           { title: '行为' },
           h(Row, {
             first: true,
@@ -637,7 +1340,7 @@ window.__ModuleLoader__.load({
                 max: 720,
                 step: 0.5,
                 style: T.input,
-                value: cfg.cooldownHours ?? '',
+                value: cfg.cooldownHours === null ? effectiveCooldown : (cfg.cooldownHours ?? ''),
                 onChange: (event) => {
                   const value = event.target.value;
                   patch({ cooldownHours: value === '' ? '' : Number(value) });
@@ -682,8 +1385,8 @@ window.__ModuleLoader__.load({
             control: h(
               'div',
               { style: { display: 'flex', gap: 8 } },
-              h('button', { style: S.btn, disabled: busy, onClick: () => void runNow() }, '立即检查'),
-              h('button', { style: S.primary, disabled: busy, onClick: () => void save() }, '保存'),
+              h('button', { style: S.btn, disabled: busy || !form, onClick: () => void runNow() }, '立即检查'),
+              h('button', { style: S.primary, disabled: busy || !form, onClick: () => void save() }, '保存'),
             ),
           }),
           error
@@ -695,36 +1398,7 @@ window.__ModuleLoader__.load({
             : null,
         ),
 
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'baseline', gap: 12, margin: '18px 2px 8px' } },
-          h('div', { style: { ...T.cardTitle, margin: 0 } }, '更新日志'),
-          h(
-            'button',
-            { style: T.linkBtn, onClick: () => void loadLog() },
-            '刷新',
-          ),
-          data && data.state
-            ? h(
-                'div',
-                { style: { ...T.hint, marginTop: 0, marginLeft: 'auto' } },
-                `上次检查 ${fmtTime(data.state.lastCheckAt) || '从未'}　·　今天 ${data.state.lastDay || '-'}` +
-                  (data.desktop && data.desktop.isDesktop ? '' : '　·　当前不是桌面端，一键重启不可用'),
-              )
-            : null,
-        ),
-        h(
-          'div',
-          { style: T.log },
-          log.length
-            ? log
-                .map(
-                  (entry) =>
-                    `${fmtTime(entry.at)}  ${entry.level === 'error' ? '✗' : entry.level === 'warn' ? '!' : '·'} ${entry.message || entry.event}`,
-                )
-                .join('\n')
-            : '（还没有记录）',
-        ),
+        ...logSection,
       );
     }
 
