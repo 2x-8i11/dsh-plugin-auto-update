@@ -494,6 +494,155 @@ window.__ModuleLoader__.load({
         overflowWrap: 'anywhere',
         wordBreak: 'break-word',
       },
+      dialogCard: {
+        width: 'min(640px, 100%)',
+        maxWidth: '100%',
+        maxHeight: '80vh',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        background: 'var(--dsw-alias-bg-layer-2, #1f2329)',
+        color: 'var(--dsw-alias-label-primary, #e6e8eb)',
+        border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.12))',
+        borderRadius: 12,
+        boxShadow: '0 18px 48px rgba(0, 0, 0, 0.35)',
+        fontSize: 13,
+        lineHeight: 1.6,
+      },
+      dialogHeader: {
+        flexShrink: 0,
+        padding: '16px 20px 10px',
+      },
+      dialogTitleRow: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+      },
+      dialogControls: {
+        flexShrink: 0,
+        padding: '0 20px 12px',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1))',
+      },
+      dialogSearchRow: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        flexWrap: 'wrap',
+      },
+      dialogSearchInput: {
+        flex: '1 1 220px',
+        minWidth: 0,
+        padding: '7px 10px',
+        borderRadius: 8,
+        border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.18))',
+        background: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.06))',
+        color: 'var(--dsw-alias-label-primary, #e8eaed)',
+        fontSize: 13,
+        fontFamily: 'inherit',
+        lineHeight: 1.45,
+      },
+      dialogToolbar: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        flexWrap: 'wrap',
+        marginTop: 10,
+      },
+      dialogBody: {
+        flex: '1 1 auto',
+        minHeight: 0,
+        overflowY: 'auto',
+        padding: '8px 20px 12px',
+      },
+      dialogItem: {
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 10,
+        padding: '9px 6px',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
+        cursor: 'pointer',
+        borderRadius: 6,
+      },
+      dialogItemDisabled: {
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 10,
+        padding: '9px 6px',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
+        cursor: 'not-allowed',
+        opacity: 0.68,
+        borderRadius: 6,
+      },
+      dialogItemMain: {
+        flex: '1 1 220px',
+        minWidth: 0,
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
+      },
+      dialogItemMeta: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        flexWrap: 'wrap',
+        marginLeft: 'auto',
+        flexShrink: 0,
+        fontSize: 12,
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+      },
+      dialogBadge: {
+        fontSize: 11.5,
+        padding: '2px 7px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.16))',
+        background: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.06))',
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        whiteSpace: 'nowrap',
+      },
+      dialogConflictBadge: {
+        fontSize: 11.5,
+        padding: '2px 7px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-state-warn-primary, rgba(210,153,34,0.4))',
+        background: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.06))',
+        color: 'var(--dsw-alias-state-warn-primary, #d29922)',
+        whiteSpace: 'nowrap',
+      },
+      dialogGroupHeader: {
+        fontSize: 12,
+        fontWeight: 600,
+        color: 'var(--dsw-alias-label-secondary, #9aa4b6)',
+        margin: '14px 0 6px',
+        paddingTop: 10,
+        borderTop: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1))',
+      },
+      dialogRetainedRow: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 10,
+        flexWrap: 'wrap',
+        padding: '8px 4px',
+        borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.06))',
+      },
+      dialogFooter: {
+        flexShrink: 0,
+        padding: '12px 20px 16px',
+        borderTop: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1))',
+      },
+      dialogFooterActions: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: 8,
+        flexWrap: 'wrap',
+      },
+      dialogSmallBtn: {
+        ...S.btn,
+        padding: '4px 10px',
+        fontSize: 12,
+      },
     };
 
     const SCOPE_MODE_OPTIONS = [
@@ -503,8 +652,6 @@ window.__ModuleLoader__.load({
       { value: 'blocklist', label: '排除黑名单插件' },
     ];
     const SCOPE_MODES = new Set(SCOPE_MODE_OPTIONS.map((item) => item.value));
-    // 名单管理弹窗在 UI-2 阶段接入，与开关锁定状态解耦。
-    const LIST_MANAGER_READY = false;
 
     const hasValidUpdateScope = (scope) =>
       Boolean(
@@ -563,6 +710,176 @@ window.__ModuleLoader__.load({
       if (reason === 'blocklist') return '位于黑名单';
       if (reason === 'unknown-state') return '无法确定启用状态，已跳过';
       return reason ? `其他原因（${String(reason)}）` : '未提供原因';
+    };
+
+    const dedupeList = (list) => {
+      if (!Array.isArray(list)) return [];
+      const seen = new Set();
+      const out = [];
+      for (const item of list) {
+        if (typeof item !== 'string' || !item || seen.has(item)) continue;
+        seen.add(item);
+        out.push(item);
+      }
+      return out;
+    };
+
+    const sameStringSet = (listA, listB) => {
+      const a = dedupeList(listA);
+      const b = dedupeList(listB);
+      if (a.length !== b.length) return false;
+      const bSet = new Set(b);
+      for (const item of a) {
+        if (!bSet.has(item)) return false;
+      }
+      return true;
+    };
+
+    const isValidPreviewPayload = (payload, requestedScope) => {
+      if (!hasValidUpdateScope(requestedScope)) return false;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+      if (payload.ok !== true) return false;
+      if (!Array.isArray(payload.plugins) || !Array.isArray(payload.uninstalled)) return false;
+
+      const pluginCount = payload.plugins.length;
+      const pluginNames = new Set();
+      let actualIncluded = 0;
+      for (const item of payload.plugins) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+        if (typeof item.name !== 'string' || !item.name.trim()) return false;
+        if (item.installed !== undefined && item.installed !== true) return false;
+        if (typeof item.included !== 'boolean') return false;
+        if (item.included) actualIncluded += 1;
+        pluginNames.add(item.name);
+      }
+      const actualExcluded = pluginCount - actualIncluded;
+
+      if (payload.total !== undefined && (!Number.isInteger(payload.total) || payload.total !== pluginCount)) {
+        return false;
+      }
+      if (payload.included !== undefined && (!Number.isInteger(payload.included) || payload.included !== actualIncluded)) {
+        return false;
+      }
+      if (payload.excluded !== undefined && (!Number.isInteger(payload.excluded) || payload.excluded !== actualExcluded)) {
+        return false;
+      }
+
+      const includeSet = new Set(requestedScope.include);
+      const excludeSet = new Set(requestedScope.exclude);
+      const uninstalledListByName = new Map();
+      for (const item of payload.uninstalled) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+        if (typeof item.name !== 'string' || !item.name.trim()) return false;
+        if (item.list !== 'include' && item.list !== 'exclude') return false;
+        if (item.installed !== undefined && item.installed !== false) return false;
+        if (item.list === 'include' && !includeSet.has(item.name)) return false;
+        if (item.list === 'exclude' && !excludeSet.has(item.name)) return false;
+        if (pluginNames.has(item.name)) return false;
+        const prevList = uninstalledListByName.get(item.name);
+        if (prevList && prevList !== item.list) return false;
+        uninstalledListByName.set(item.name, item.list);
+      }
+
+      return true;
+    };
+
+    const compareText = (a, b) => {
+      const sa = String(a || '');
+      const sb = String(b || '');
+      if (typeof sa.localeCompare === 'function') {
+        return sa.localeCompare(sb, 'zh-Hans-CN', { sensitivity: 'base', numeric: true });
+      }
+      const la = sa.toLowerCase();
+      const lb = sb.toLowerCase();
+      if (la < lb) return -1;
+      if (la > lb) return 1;
+      return 0;
+    };
+
+    const comparePluginItems = (a, b) => {
+      const byTitle = compareText(a.title, b.title);
+      if (byTitle !== 0) return byTitle;
+      return compareText(a.name, b.name);
+    };
+
+    const buildCatalogSnapshot = (previewData, listType, initialList, otherList) => {
+      const initialSet = new Set(initialList);
+      const otherSet = new Set(otherList);
+      const candidateSeen = new Set();
+      const candidates = [];
+
+      for (const item of previewData.plugins) {
+        if (!item || typeof item.name !== 'string' || !item.name) continue;
+        if (candidateSeen.has(item.name)) continue;
+        candidateSeen.add(item.name);
+        const title =
+          typeof item.title === 'string' && item.title.trim() ? item.title.trim() : item.name;
+        candidates.push({
+          name: item.name,
+          title,
+          version: item.version ? String(item.version) : null,
+          enabled: typeof item.enabled === 'boolean' ? item.enabled : null,
+        });
+      }
+
+      const rankOf = (name) => {
+        if (otherSet.has(name)) return 2;
+        if (initialSet.has(name)) return 0;
+        return 1;
+      };
+      candidates.sort((a, b) => {
+        const ra = rankOf(a.name);
+        const rb = rankOf(b.name);
+        if (ra !== rb) return ra - rb;
+        return comparePluginItems(a, b);
+      });
+
+      const uninstalledSeen = new Set();
+      const uninstalledNames = [];
+      if (Array.isArray(previewData.uninstalled)) {
+        for (const item of previewData.uninstalled) {
+          if (!item || item.list !== listType || typeof item.name !== 'string' || !item.name) continue;
+          if (!initialSet.has(item.name) || uninstalledSeen.has(item.name)) continue;
+          uninstalledSeen.add(item.name);
+          uninstalledNames.push(item.name);
+        }
+      }
+      uninstalledNames.sort(compareText);
+
+      const unsupportedNames = [];
+      for (const name of initialList) {
+        if (!candidateSeen.has(name) && !uninstalledSeen.has(name)) {
+          unsupportedNames.push(name);
+        }
+      }
+      unsupportedNames.sort(compareText);
+
+      return { candidates, uninstalledNames, unsupportedNames };
+    };
+
+    const getInactiveListDialogNotice = (listType, scope) => {
+      if (scope.mode === 'all') {
+        return listType === 'include'
+          ? '当前模式未使用白名单。可以提前编辑，白名单生效后将使用这些设置。'
+          : '当前模式未使用黑名单。可以提前编辑，黑名单生效后将使用这些设置。';
+      }
+      if (scope.mode === 'allowlist') {
+        return listType === 'exclude'
+          ? '当前模式未使用黑名单。可以提前编辑，黑名单生效后将使用这些设置。'
+          : null;
+      }
+      if (scope.mode === 'blocklist') {
+        return listType === 'include'
+          ? '当前模式未使用白名单。可以提前编辑，白名单生效后将使用这些设置。'
+          : null;
+      }
+      if (listType === 'include' && !scope.includeEnabled) {
+        return '白名单当前已关闭，开启后将使用这些设置。';
+      }
+      if (listType === 'exclude' && !scope.excludeEnabled) {
+        return '黑名单当前已关闭，开启后将使用这些设置。';
+      }
+      return null;
     };
 
     const Card = ({ title, hint, children }) =>
@@ -827,6 +1144,490 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function ScopeListDialog({
+      listType,
+      scope,
+      scopeKey,
+      preview,
+      onRetryPreview,
+      onConfirm,
+      onCancel,
+    }) {
+      const isInclude = listType === 'include';
+      const titleId = isInclude ? 'dsh-scope-dialog-title-include' : 'dsh-scope-dialog-title-exclude';
+      const dialogTitle = isInclude ? '管理白名单' : '管理黑名单';
+      const dialogDesc = isInclude
+        ? '白名单生效时，即使插件已停用，也会参与更新检查。'
+        : '黑名单生效时，名单中的插件不会参与更新检查。';
+      const conflictBadgeText = isInclude ? '已在黑名单' : '已在白名单';
+      const conflictFooterHint = isInclude
+        ? '已在黑名单中的插件，需先从黑名单移除后才能添加。'
+        : '已在白名单中的插件，需先从白名单移除后才能添加。';
+
+      const [openedScopeKey] = useState(() => scopeKey);
+      const [initialList] = useState(() => dedupeList(isInclude ? scope.include : scope.exclude));
+      const [otherList] = useState(() => dedupeList(isInclude ? scope.exclude : scope.include));
+      const [draftList, setDraftList] = useState(() => [...initialList]);
+      const [search, setSearch] = useState('');
+      const [snapshotCatalog, setSnapshotCatalog] = useState(() => {
+        if (preview && scopeKey && preview.scopeKey === scopeKey && isValidPreviewPayload(preview.data, JSON.parse(scopeKey))) {
+          return buildCatalogSnapshot(preview.data, listType, initialList, otherList);
+        }
+        return null;
+      });
+
+      const dialogRef = useRef(null);
+      const searchInputRef = useRef(null);
+      const closedRef = useRef(false);
+
+      const cancelOnce = useCallback(() => {
+        if (closedRef.current) return;
+        closedRef.current = true;
+        onCancel();
+      }, [onCancel]);
+
+      // 打开时若尚无有效清单，仅在拿到与当前 openedScopeKey 匹配的首份有效清单时固化一次。
+      useEffect(() => {
+        if (snapshotCatalog) return;
+        if (preview && openedScopeKey && preview.scopeKey === openedScopeKey && isValidPreviewPayload(preview.data, JSON.parse(openedScopeKey))) {
+          setSnapshotCatalog(buildCatalogSnapshot(preview.data, listType, initialList, otherList));
+        }
+      }, [snapshotCatalog, preview, openedScopeKey, listType, initialList, otherList]);
+
+      // 打开后焦点进入搜索框。
+      useEffect(() => {
+        if (searchInputRef.current && typeof searchInputRef.current.focus === 'function') {
+          searchInputRef.current.focus();
+        }
+      }, []);
+
+      const handleKeyDown = useCallback(
+        (event) => {
+          if (!event || event.defaultPrevented) return;
+          if (event.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            cancelOnce();
+            return;
+          }
+          if (event.key === 'Tab' && dialogRef.current && typeof dialogRef.current.querySelectorAll === 'function') {
+            const nodes = dialogRef.current.querySelectorAll(
+              'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            const focusable = Array.prototype.slice.call(nodes || []);
+            if (focusable.length === 0) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            if (event.shiftKey && active === first) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              if (typeof last.focus === 'function') last.focus();
+            } else if (!event.shiftKey && active === last) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              if (typeof first.focus === 'function') first.focus();
+            }
+          }
+        },
+        [cancelOnce],
+      );
+
+      useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+          if (typeof document.removeEventListener === 'function') {
+            document.removeEventListener('keydown', handleKeyDown);
+          }
+        };
+      }, [handleKeyDown]);
+
+      const otherSet = new Set(otherList);
+      const draftSet = new Set(draftList);
+      const trimmedSearch = search.trim();
+      const normalizedQuery = trimmedSearch.toLowerCase();
+      const isSearching = normalizedQuery.length > 0;
+
+      const isCurrentPreview = Boolean(preview && openedScopeKey && preview.scopeKey === openedScopeKey);
+      const inactiveNotice = getInactiveListDialogNotice(listType, scope);
+
+      const candidates = snapshotCatalog ? snapshotCatalog.candidates : [];
+      const activeUninstalled = snapshotCatalog
+        ? snapshotCatalog.uninstalledNames.filter((name) => draftSet.has(name))
+        : [];
+      const activeUnsupported = snapshotCatalog
+        ? snapshotCatalog.unsupportedNames.filter((name) => draftSet.has(name))
+        : [];
+
+      const matchesCandidate = (item) => {
+        if (!isSearching) return true;
+        return (
+          item.title.toLowerCase().includes(normalizedQuery) ||
+          item.name.toLowerCase().includes(normalizedQuery)
+        );
+      };
+      const matchesName = (name) => {
+        if (!isSearching) return true;
+        return name.toLowerCase().includes(normalizedQuery);
+      };
+
+      const visibleCandidates = candidates.filter(matchesCandidate);
+      const visibleUninstalled = activeUninstalled.filter(matchesName);
+      const visibleUnsupported = activeUnsupported.filter(matchesName);
+      const totalVisibleMatches =
+        visibleCandidates.length + visibleUninstalled.length + visibleUnsupported.length;
+
+      const editableVisibleCandidates = visibleCandidates.filter((item) => !otherSet.has(item.name));
+      const selectedEditableVisibleCount = editableVisibleCandidates.filter((item) =>
+        draftSet.has(item.name),
+      ).length;
+      const hasConflicts = candidates.some((item) => otherSet.has(item.name));
+
+      const canSelectAll =
+        Boolean(snapshotCatalog) &&
+        editableVisibleCandidates.length > 0 &&
+        selectedEditableVisibleCount < editableVisibleCandidates.length;
+      const canDeselectAll = Boolean(snapshotCatalog) && selectedEditableVisibleCount > 0;
+      const canConfirm = Boolean(snapshotCatalog);
+
+      const toggleCandidate = (name) => {
+        if (otherSet.has(name)) return;
+        setDraftList((prev) => {
+          if (prev.includes(name)) return prev.filter((item) => item !== name);
+          return [...prev, name];
+        });
+      };
+
+      const removeRetained = (name) => {
+        setDraftList((prev) => prev.filter((item) => item !== name));
+      };
+
+      const handleSelectAll = () => {
+        if (!snapshotCatalog) return;
+        setDraftList((prev) => {
+          const next = [...prev];
+          const existing = new Set(prev);
+          for (const item of editableVisibleCandidates) {
+            if (!otherSet.has(item.name) && !existing.has(item.name)) {
+              existing.add(item.name);
+              next.push(item.name);
+            }
+          }
+          return next;
+        });
+      };
+
+      const handleDeselectAll = () => {
+        if (!snapshotCatalog) return;
+        const removeSet = new Set(editableVisibleCandidates.map((item) => item.name));
+        setDraftList((prev) => prev.filter((item) => !removeSet.has(item)));
+      };
+
+      const handleConfirm = () => {
+        if (!canConfirm || closedRef.current) return;
+        closedRef.current = true;
+        onConfirm(listType, draftList.filter((name) => !otherSet.has(name)));
+      };
+
+      const renderStatusMeta = (item) => {
+        if (item.enabled === true) return '● 已启用';
+        if (item.enabled === false) return '○ 已停用';
+        return '状态未知';
+      };
+
+      const renderCandidateRow = (item) => {
+        const conflicted = otherSet.has(item.name);
+        const checked = !conflicted && draftSet.has(item.name);
+        const ariaLabel = item.title !== item.name ? `${item.title} (${item.name})` : item.name;
+
+        const content = [
+          h('input', {
+            key: 'checkbox',
+            type: 'checkbox',
+            checked,
+            disabled: conflicted,
+            'aria-disabled': conflicted ? 'true' : undefined,
+            'aria-label': ariaLabel,
+            onChange: () => {
+              if (conflicted) return;
+              toggleCandidate(item.name);
+            },
+            style: { marginTop: 3, flexShrink: 0, cursor: conflicted ? 'not-allowed' : 'pointer' },
+          }),
+          h(
+            'div',
+            { key: 'main', style: T.dialogItemMain },
+            h('div', { style: { fontWeight: 500, color: 'var(--dsw-alias-label-primary, #e8eaed)' } }, item.title),
+            item.title !== item.name ? h('div', { style: T.previewItemName }, item.name) : null,
+          ),
+          h(
+            'div',
+            { key: 'meta', style: T.dialogItemMeta },
+            item.version ? h('span', null, `v${item.version}`) : null,
+            conflicted
+              ? h('span', { style: T.dialogConflictBadge }, conflictBadgeText)
+              : h('span', null, renderStatusMeta(item)),
+          ),
+        ];
+
+        if (conflicted) {
+          return h('div', { key: item.name, style: T.dialogItemDisabled }, content);
+        }
+        return h('label', { key: item.name, style: T.dialogItem }, content);
+      };
+
+      let bodyContent = null;
+      if (!snapshotCatalog) {
+        if (isCurrentPreview && preview.error && preview.errorStatus === 503) {
+          bodyContent = h(
+            'div',
+            { style: { ...T.warnNotice, marginTop: 8 } },
+            h('div', null, '当前 DSH 版本无法读取本地插件列表。请升级 DSH，或使用「全部插件」模式。'),
+            h('div', { style: { marginTop: 4 } }, '无法保证名单完整性时，暂不允许批量操作或确定覆盖。'),
+            h(
+              'div',
+              { style: { marginTop: 8 } },
+              h('button', { type: 'button', style: S.btn, onClick: onRetryPreview }, '重试'),
+            ),
+          );
+        } else if (isCurrentPreview && preview.error) {
+          bodyContent = h(
+            'div',
+            { style: { ...T.errorNotice, marginTop: 8 } },
+            h('div', null, `本地插件清单读取失败：${preview.error}`),
+            h('div', { style: { marginTop: 4 } }, '无法保证名单完整性时，暂不允许批量操作或确定覆盖。'),
+            h(
+              'div',
+              { style: { marginTop: 8 } },
+              h('button', { type: 'button', style: S.btn, onClick: onRetryPreview }, '重试'),
+            ),
+          );
+        } else {
+          bodyContent = h('div', { style: { ...T.hint, padding: '16px 0' } }, '正在读取本地插件信息…');
+        }
+      } else {
+        const sections = [];
+        if (isSearching && totalVisibleMatches === 0) {
+          sections.push(
+            h(
+              'div',
+              { key: 'no-match', style: { ...T.hint, padding: '18px 0', textAlign: 'center' } },
+              '没有找到匹配的插件。',
+            ),
+          );
+        } else {
+          if (!isSearching && candidates.length === 0) {
+            sections.push(
+              h(
+                'div',
+                { key: 'empty-candidates', style: { ...T.hint, padding: '12px 0' } },
+                '当前没有支持更新的已安装插件。',
+              ),
+            );
+          }
+          if (visibleCandidates.length > 0) {
+            sections.push(
+              h(
+                'div',
+                { key: 'candidates' },
+                visibleCandidates.map(renderCandidateRow),
+              ),
+            );
+          }
+          if (visibleUninstalled.length > 0) {
+            sections.push(
+              h(
+                'div',
+                { key: 'uninstalled-group' },
+                h('div', { style: T.dialogGroupHeader }, `未安装（${visibleUninstalled.length}）`),
+                visibleUninstalled.map((name) =>
+                  h(
+                    'div',
+                    { key: `uninstalled-${name}`, style: T.dialogRetainedRow },
+                    h('div', { style: T.dialogItemMain }, name),
+                    h(
+                      'div',
+                      { style: T.dialogItemMeta },
+                      h('span', { style: T.dialogBadge }, '未安装'),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          style: T.dialogSmallBtn,
+                          'aria-label': `移除未安装插件 ${name}`,
+                          onClick: () => removeRetained(name),
+                        },
+                        '移除',
+                      ),
+                    ),
+                  ),
+                ),
+                h(
+                  'div',
+                  { style: { ...T.hint, marginTop: 6 } },
+                  '保留此记录后，重新安装同名插件时会自动恢复名单设置。',
+                ),
+              ),
+            );
+          }
+          if (visibleUnsupported.length > 0) {
+            sections.push(
+              h(
+                'div',
+                { key: 'unsupported-group' },
+                h('div', { style: T.dialogGroupHeader }, `当前不支持更新（${visibleUnsupported.length}）`),
+                visibleUnsupported.map((name) =>
+                  h(
+                    'div',
+                    { key: `unsupported-${name}`, style: T.dialogRetainedRow },
+                    h('div', { style: T.dialogItemMain }, name),
+                    h(
+                      'div',
+                      { style: T.dialogItemMeta },
+                      h('span', { style: T.dialogBadge }, '当前不支持更新'),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          style: T.dialogSmallBtn,
+                          'aria-label': `移除当前不支持更新的插件 ${name}`,
+                          onClick: () => removeRetained(name),
+                        },
+                        '移除',
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+        }
+        bodyContent = sections;
+      }
+
+      const countText =
+        isSearching && snapshotCatalog
+          ? `找到 ${totalVisibleMatches} 个 · 共选择 ${draftList.length} 项`
+          : `已选择 ${draftList.length} 项`;
+
+      return h(
+        'div',
+        { style: S.backdrop },
+        h(
+          'div',
+          {
+            ref: dialogRef,
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': titleId,
+            onKeyDown: handleKeyDown,
+            style: T.dialogCard,
+          },
+          h(
+            'div',
+            { style: T.dialogHeader },
+            h(
+              'div',
+              { style: T.dialogTitleRow },
+              h('div', { id: titleId, style: { ...S.title, marginBottom: 0 } }, dialogTitle),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: T.dialogSmallBtn,
+                  'aria-label': '关闭',
+                  onClick: cancelOnce,
+                },
+                '×',
+              ),
+            ),
+            h('div', { style: { ...T.hint, marginTop: 4 } }, dialogDesc),
+            inactiveNotice
+              ? h('div', { style: { ...T.notice, margin: '8px 0 0' } }, inactiveNotice)
+              : null,
+          ),
+          h(
+            'div',
+            { style: T.dialogControls },
+            h(
+              'div',
+              { style: T.dialogSearchRow },
+              h('input', {
+                ref: searchInputRef,
+                type: 'text',
+                value: search,
+                placeholder: '搜索插件名称或完整包名',
+                'aria-label': '搜索插件名称或完整包名',
+                onChange: (event) => setSearch(event.target.value),
+                style: T.dialogSearchInput,
+              }),
+              search
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: T.dialogSmallBtn,
+                      onClick: () => setSearch(''),
+                    },
+                    '清空搜索',
+                  )
+                : null,
+            ),
+            h(
+              'div',
+              { style: T.dialogToolbar },
+              h(
+                'div',
+                { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: canSelectAll ? T.dialogSmallBtn : { ...T.dialogSmallBtn, ...T.btnDisabled },
+                    disabled: !canSelectAll,
+                    onClick: handleSelectAll,
+                  },
+                  '全选当前列表',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: canDeselectAll ? T.dialogSmallBtn : { ...T.dialogSmallBtn, ...T.btnDisabled },
+                    disabled: !canDeselectAll,
+                    onClick: handleDeselectAll,
+                  },
+                  '取消全选当前列表',
+                ),
+              ),
+              h('div', { style: { ...T.hint, marginTop: 0 } }, countText),
+            ),
+          ),
+          h('div', { style: T.dialogBody }, bodyContent),
+          h(
+            'div',
+            { style: T.dialogFooter },
+            hasConflicts
+              ? h('div', { style: { ...T.hint, marginTop: 0, marginBottom: 8 } }, conflictFooterHint)
+              : null,
+            h(
+              'div',
+              { style: T.dialogFooterActions },
+              h('button', { type: 'button', style: S.btn, onClick: cancelOnce }, '取消'),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: canConfirm ? S.primary : { ...S.primary, ...T.btnDisabled },
+                  disabled: !canConfirm,
+                  onClick: handleConfirm,
+                },
+                '确定',
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     function SettingsPage() {
       const [data, setData] = useState(null);
       const [form, setForm] = useState(null);
@@ -844,10 +1645,26 @@ window.__ModuleLoader__.load({
         errorStatus: null,
       });
       const [previewNonce, setPreviewNonce] = useState(0);
+      const [activeListDialog, setActiveListDialog] = useState(null);
 
       const hasFormRef = useRef(false);
+      const busyRef = useRef(false);
       const previewSeqRef = useRef(0);
       const previewAbortRef = useRef(null);
+      const manageIncludeBtnRef = useRef(null);
+      const manageExcludeBtnRef = useRef(null);
+      const prevDialogRef = useRef(null);
+
+      useEffect(() => {
+        const prev = prevDialogRef.current;
+        prevDialogRef.current = activeListDialog;
+        if (prev && !activeListDialog) {
+          const targetRef = prev === 'include' ? manageIncludeBtnRef : manageExcludeBtnRef;
+          if (targetRef.current && typeof targetRef.current.focus === 'function') {
+            targetRef.current.focus();
+          }
+        }
+      }, [activeListDialog]);
 
       useEffect(() => {
         hasFormRef.current = Boolean(form);
@@ -923,16 +1740,17 @@ window.__ModuleLoader__.load({
             : { loading: true, data: null, scopeKey, error: null, errorStatus: null },
         );
 
+        const requestedScope = JSON.parse(scopeKey);
         const init = {
           method: 'POST',
-          body: JSON.stringify({ updateScope: JSON.parse(scopeKey) }),
+          body: JSON.stringify({ updateScope: requestedScope }),
         };
         if (controller) init.signal = controller.signal;
 
         api('/scope/preview', init)
           .then((payload) => {
             if (!active || previewSeqRef.current !== seq) return;
-            if (!payload || payload.ok !== true || !Array.isArray(payload.plugins)) {
+            if (!isValidPreviewPayload(payload, requestedScope)) {
               setPreview({
                 loading: false,
                 data: null,
@@ -980,7 +1798,8 @@ window.__ModuleLoader__.load({
 
       const patch = (next) => setForm((prev) => ({ ...(prev || {}), ...next }));
 
-      const patchScope = (next) =>
+      const patchScope = (next) => {
+        if (busyRef.current) return;
         setForm((prev) => {
           if (!prev || !hasValidUpdateScope(prev.updateScope)) return prev;
           return {
@@ -991,13 +1810,40 @@ window.__ModuleLoader__.load({
             },
           };
         });
+      };
 
       const refreshPreview = useCallback(() => {
         setPreviewNonce((n) => n + 1);
       }, []);
 
+      const openListDialog = useCallback((listType) => {
+        if (busyRef.current) return;
+        setActiveListDialog(listType);
+      }, []);
+
+      const handleListDialogCancel = useCallback(() => {
+        setActiveListDialog(null);
+      }, []);
+
+      const handleListDialogConfirm = useCallback((listType, nextList) => {
+        setActiveListDialog(null);
+        if (busyRef.current) return;
+        setForm((prev) => {
+          if (!prev || !hasValidUpdateScope(prev.updateScope)) return prev;
+          const isInclude = listType === 'include';
+          const prevList = isInclude ? prev.updateScope.include : prev.updateScope.exclude;
+          const otherSet = new Set(isInclude ? prev.updateScope.exclude : prev.updateScope.include);
+          const sanitized = dedupeList(nextList).filter((name) => !otherSet.has(name));
+          if (sameStringSet(prevList, sanitized)) return prev;
+          const nextScope = cloneUpdateScope(prev.updateScope);
+          if (isInclude) nextScope.include = sanitized;
+          else nextScope.exclude = sanitized;
+          return { ...prev, updateScope: nextScope };
+        });
+      }, []);
+
       const save = useCallback(async () => {
-        if (!form) return;
+        if (!form || busyRef.current) return;
         let cooldownToSave = null;
         if (form.cooldownHours !== null) {
           const parsedCooldown = Number(form.cooldownHours);
@@ -1009,6 +1855,7 @@ window.__ModuleLoader__.load({
           cooldownToSave = parsedCooldown;
         }
         const prevScopeKey = hasValidUpdateScope(form.updateScope) ? serializeUpdateScope(form.updateScope) : null;
+        busyRef.current = true;
         setBusy(true);
         setNote(null);
         setError(null);
@@ -1021,6 +1868,9 @@ window.__ModuleLoader__.load({
               updateScope: cloneUpdateScope(form.updateScope),
             }),
           });
+          if (!payload || !payload.config || !hasValidUpdateScope(payload.config.updateScope)) {
+            throw new Error('保存返回配置格式异常');
+          }
           const nextConfig = {
             ...payload.config,
             updateScope: cloneUpdateScope(payload.config.updateScope),
@@ -1038,12 +1888,14 @@ window.__ModuleLoader__.load({
         } catch (err) {
           setError(String(err && err.message ? err.message : err));
         } finally {
+          busyRef.current = false;
           setBusy(false);
         }
       }, [form, load]);
 
       const runNow = useCallback(async () => {
-        if (!form) return;
+        if (!form || busyRef.current) return;
+        busyRef.current = true;
         setBusy(true);
         setNote('正在检查…');
         try {
@@ -1062,6 +1914,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           setError(String(err && err.message ? err.message : err));
         } finally {
+          busyRef.current = false;
           setBusy(false);
         }
       }, [form, load, loadLog]);
@@ -1153,24 +2006,30 @@ window.__ModuleLoader__.load({
 
       const includeHintParts = [];
       if (scope.mode === 'all') {
-        includeHintParts.push('当前模式不使用白名单。');
+        includeHintParts.push('当前模式不使用白名单。', '开关已锁定关闭。');
+      } else if (scope.mode === 'allowlist') {
+        includeHintParts.push('只有白名单中的插件会参与更新检查。', '开关已锁定开启。');
+      } else if (scope.mode === 'blocklist') {
+        includeHintParts.push('当前模式不使用白名单。', '开关已锁定关闭。');
       } else {
-        includeHintParts.push('白名单生效时，即使插件已停用，也会参与检查。');
-      }
-      if (sw.includeLocked) includeHintParts.push('由当前模式决定。');
-      if (scope.mode === 'enabled' && scope.includeEnabled && scope.include.length === 0) {
-        includeHintParts.push('白名单为空，不会额外加入插件。');
+        includeHintParts.push('白名单生效时，即使插件已停用，也会参与更新检查。');
+        if (scope.includeEnabled && scope.include.length === 0) {
+          includeHintParts.push('白名单为空，不会额外加入插件。');
+        }
       }
 
       const excludeHintParts = [];
       if (scope.mode === 'all') {
-        excludeHintParts.push('当前模式不使用黑名单。');
+        excludeHintParts.push('当前模式不使用黑名单。', '开关已锁定关闭。');
+      } else if (scope.mode === 'allowlist') {
+        excludeHintParts.push('当前模式不使用黑名单。', '开关已锁定关闭。');
+      } else if (scope.mode === 'blocklist') {
+        excludeHintParts.push('黑名单中的插件不会参与更新检查。', '开关已锁定开启。');
       } else {
-        excludeHintParts.push('黑名单生效时，即使插件已启用，也会跳过检查。');
-      }
-      if (sw.excludeLocked) excludeHintParts.push('由当前模式决定。');
-      if (scope.mode === 'enabled' && scope.excludeEnabled && scope.exclude.length === 0) {
-        excludeHintParts.push('黑名单为空，不会额外排除插件。');
+        excludeHintParts.push('黑名单生效时，即使插件已启用，也会跳过更新检查。');
+        if (scope.excludeEnabled && scope.exclude.length === 0) {
+          excludeHintParts.push('黑名单为空，不会额外排除插件。');
+        }
       }
 
       let scopeEmptyNotice = null;
@@ -1253,9 +2112,13 @@ window.__ModuleLoader__.load({
             control: h(
               'select',
               {
-                style: T.select,
+                style: busy ? { ...T.select, ...T.btnDisabled } : T.select,
                 value: scope.mode,
-                onChange: (event) => patchScope({ mode: event.target.value }),
+                disabled: busy,
+                onChange: (event) => {
+                  if (busy || busyRef.current) return;
+                  patchScope({ mode: event.target.value });
+                },
               },
               SCOPE_MODE_OPTIONS.map((opt) => h('option', { key: opt.value, value: opt.value }, opt.label)),
             ),
@@ -1268,18 +2131,20 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   key: 'manage-include',
+                  ref: manageIncludeBtnRef,
                   type: 'button',
-                  style: LIST_MANAGER_READY ? S.btn : { ...S.btn, ...T.btnDisabled },
-                  disabled: !LIST_MANAGER_READY,
+                  style: busy ? { ...S.btn, ...T.btnDisabled } : S.btn,
+                  disabled: busy,
+                  'aria-disabled': busy ? 'true' : undefined,
                   'aria-label': '管理白名单',
-                  title: LIST_MANAGER_READY ? undefined : '名单管理弹窗将在下一阶段接入',
+                  onClick: () => openListDialog('include'),
                 },
                 '管理',
               ),
               h(Toggle, {
                 key: 'toggle-include',
                 checked: sw.includeChecked,
-                disabled: sw.includeLocked,
+                disabled: sw.includeLocked || busy,
                 ariaLabel: sw.includeLocked ? '白名单开关（由当前模式决定）' : '白名单开关',
                 title: sw.includeLocked ? '由当前模式决定' : undefined,
                 onChange: (value) => patchScope({ includeEnabled: value }),
@@ -1294,18 +2159,20 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   key: 'manage-exclude',
+                  ref: manageExcludeBtnRef,
                   type: 'button',
-                  style: LIST_MANAGER_READY ? S.btn : { ...S.btn, ...T.btnDisabled },
-                  disabled: !LIST_MANAGER_READY,
+                  style: busy ? { ...S.btn, ...T.btnDisabled } : S.btn,
+                  disabled: busy,
+                  'aria-disabled': busy ? 'true' : undefined,
                   'aria-label': '管理黑名单',
-                  title: LIST_MANAGER_READY ? undefined : '名单管理弹窗将在下一阶段接入',
+                  onClick: () => openListDialog('exclude'),
                 },
                 '管理',
               ),
               h(Toggle, {
                 key: 'toggle-exclude',
                 checked: sw.excludeChecked,
-                disabled: sw.excludeLocked,
+                disabled: sw.excludeLocked || busy,
                 ariaLabel: sw.excludeLocked ? '黑名单开关（由当前模式决定）' : '黑名单开关',
                 title: sw.excludeLocked ? '由当前模式决定' : undefined,
                 onChange: (value) => patchScope({ excludeEnabled: value }),
@@ -1399,6 +2266,18 @@ window.__ModuleLoader__.load({
         ),
 
         ...logSection,
+        activeListDialog
+          ? h(ScopeListDialog, {
+              key: activeListDialog,
+              listType: activeListDialog,
+              scope,
+              scopeKey,
+              preview,
+              onRetryPreview: refreshPreview,
+              onConfirm: handleListDialogConfirm,
+              onCancel: handleListDialogCancel,
+            })
+          : null,
       );
     }
 
