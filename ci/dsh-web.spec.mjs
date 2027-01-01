@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   FIXTURE_PACKAGES,
@@ -12,7 +12,9 @@ import {
   PINNED_DSH_VERSION,
   PRODUCT_PKG_NAME,
   redactSecrets,
+  reinstallFixturePlugin,
   startDshWeb,
+  uninstallFixturePlugin,
 } from './dsh-web.mjs';
 
 test.use({
@@ -44,8 +46,114 @@ const RE_CONTINUE = /^(继续|Continue)$/i;
 const RE_CLOSE = /^(关闭|Close)$/i;
 const RE_CONFIG_LATER = /^(稍后配置|Configure later)$/i;
 const RE_PLUGIN_ENTRY = /^(插件自动更新|Plugin auto update)$/i;
+const RE_GENERAL_NAV = /^(通用|General|外观|Appearance)$/i;
+
+const SCREENSHOT_FILES = Object.freeze([
+  'B-S01-settings-scope.png',
+  'B-S02-enabled-preview.png',
+  'B-S03-list-conflict.png',
+  'B-S04-save-confirm.png',
+  'B-S05-narrow-viewport.png',
+]);
+
+const PKG_BY_LETTER = Object.freeze({
+  A: '@dsh-ci-fixture/plugin-a',
+  B: '@dsh-ci-fixture/plugin-b',
+  C: '@dsh-ci-fixture/plugin-c',
+  D: '@dsh-ci-fixture/plugin-d',
+  E: '@dsh-ci-fixture/plugin-e',
+  F: '@dsh-ci-fixture/plugin-f',
+});
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+const REASON_LABEL = Object.freeze({
+  all: '全部插件模式',
+  'blocklist-all': '未被黑名单排除',
+  enabled: '已在 DSH 中启用',
+  disabled: '已在 DSH 中停用',
+  allowlist: '位于白名单',
+  'not-allowlisted': '不在白名单中',
+  blocklist: '位于黑名单',
+  'unknown-state': '无法确定启用状态，已跳过',
+});
+
+// Hardcoded 7-combination expectation matrix (never computed from product code).
+const SCOPE_MATRIX = Object.freeze([
+  {
+    id: 'all',
+    mode: 'all',
+    includeEnabled: false,
+    excludeEnabled: false,
+    expectedLetters: 'ABCDEF',
+    reasons: ['all', 'all', 'all', 'all', 'all', 'all'],
+    includeSwitch: { checked: false, locked: true },
+    excludeSwitch: { checked: false, locked: true },
+  },
+  {
+    id: 'enabled-none',
+    mode: 'enabled',
+    includeEnabled: false,
+    excludeEnabled: false,
+    expectedLetters: 'ABC',
+    reasons: ['enabled', 'enabled', 'enabled', 'disabled', 'disabled', 'disabled'],
+    includeSwitch: { checked: false, locked: false },
+    excludeSwitch: { checked: false, locked: false },
+  },
+  {
+    id: 'enabled-include',
+    mode: 'enabled',
+    includeEnabled: true,
+    excludeEnabled: false,
+    expectedLetters: 'ABCE',
+    reasons: ['enabled', 'enabled', 'allowlist', 'disabled', 'allowlist', 'disabled'],
+    includeSwitch: { checked: true, locked: false },
+    excludeSwitch: { checked: false, locked: false },
+  },
+  {
+    id: 'enabled-exclude',
+    mode: 'enabled',
+    includeEnabled: false,
+    excludeEnabled: true,
+    expectedLetters: 'AC',
+    reasons: ['enabled', 'blocklist', 'enabled', 'disabled', 'disabled', 'blocklist'],
+    includeSwitch: { checked: false, locked: false },
+    excludeSwitch: { checked: true, locked: false },
+  },
+  {
+    id: 'enabled-both',
+    mode: 'enabled',
+    includeEnabled: true,
+    excludeEnabled: true,
+    expectedLetters: 'ACE',
+    reasons: ['enabled', 'blocklist', 'allowlist', 'disabled', 'allowlist', 'blocklist'],
+    includeSwitch: { checked: true, locked: false },
+    excludeSwitch: { checked: true, locked: false },
+  },
+  {
+    id: 'allowlist',
+    mode: 'allowlist',
+    includeEnabled: true,
+    excludeEnabled: true,
+    expectedLetters: 'CE',
+    reasons: ['not-allowlisted', 'not-allowlisted', 'allowlist', 'not-allowlisted', 'allowlist', 'not-allowlisted'],
+    includeSwitch: { checked: true, locked: true },
+    excludeSwitch: { checked: false, locked: true },
+  },
+  {
+    id: 'blocklist',
+    mode: 'blocklist',
+    includeEnabled: true,
+    excludeEnabled: true,
+    expectedLetters: 'ACDE',
+    reasons: ['all', 'blocklist', 'all', 'all', 'all', 'blocklist'],
+    includeSwitch: { checked: false, locked: true },
+    excludeSwitch: { checked: true, locked: true },
+  },
+]);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const escapeRe = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const lettersToSortedNames = (letters) => Array.from(letters, (ch) => PKG_BY_LETTER[ch]).sort();
 
 function withTimeout(promise, timeoutMs, label) {
   let timer;
@@ -271,6 +379,28 @@ async function captureSafeFailureScreenshot(page, phase, workDir, redact) {
   }
 }
 
+async function captureEvidenceScreenshot(page, targetLocator, fileName) {
+  const screenshotsDir = process.env.UI4B_SCREENSHOTS;
+  const workDir = process.env.UI4B_WORK_DIR;
+  assertHostedCiRunner(workDir);
+  if (!screenshotsDir || !path.isAbsolute(screenshotsDir)) {
+    throw new Error('Refusing evidence screenshot: UI4B_SCREENSHOTS must be an absolute path.');
+  }
+  const urlCheck = isSafeScreenshotPageUrl(page.url());
+  if (!urlCheck.safe) {
+    throw new Error(`Refusing evidence screenshot ${fileName}: unsafe page URL (${urlCheck.reason}).`);
+  }
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await expect(targetLocator).toBeVisible({ timeout: 10_000 });
+  await mkdir(screenshotsDir, { recursive: true });
+  const png = await targetLocator.screenshot({ type: 'png', timeout: 10_000, animations: 'disabled' });
+  assert.ok(png && png.length > 0, `Screenshot ${fileName} must be non-empty.`);
+  await writeFile(path.join(screenshotsDir, fileName), png);
+}
+
 async function collectNavigationDiagnostics({ page, phase, step, error, pageErrors, consoleErrors, clientScripts, redact }) {
   const diagnostic = {
     phase,
@@ -488,16 +618,18 @@ async function openPluginSettingsPage(page, {
   }
 }
 
-test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
+test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
   let registry = null;
   let host = null;
   let hostController = null;
   let context = null;
   let page = null;
   let apiSeq = 0;
-  let authBoundarySeq = 0;
+  let inAuthBootstrap = false;
+  let expectedFailureRule = null;
   let onRunResponseBoundary = null;
   let runBoundaryCrossed = false;
+  let removeCommand = null;
   const pageErrors = [];
   const consoleErrors = [];
   const apiRecords = [];
@@ -513,12 +645,35 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     apiRecords.filter((item) => matchApi(item, pathname, method)).length;
   const countCompleted = (pathname, method) =>
     apiRecords.filter((item) => matchApi(item, pathname, method) && item.state === 'completed' && item.status === 200).length;
+  const isFailureRecord = (item) =>
+    item.state === 'failed' || (item.status !== null && item.status >= 400);
+  const maybeMarkExpectedFailure = (record) => {
+    if (record.preAuth || record.expectedFailure || !expectedFailureRule) return;
+    const rule = expectedFailureRule;
+    if (rule.used >= rule.maxCount) return;
+    if (rule.pathname && record.pathname !== rule.pathname) return;
+    if (rule.method && record.method !== rule.method) return;
+    if (rule.allowedStatus !== undefined && record.status === rule.allowedStatus) {
+      rule.used += 1;
+      record.expectedFailure = true;
+      return;
+    }
+    if (rule.allowedAbortOnly && record.state === 'failed' && /ERR_ABORTED|abort/i.test(String(record.failure || ''))) {
+      rule.used += 1;
+      record.expectedFailure = true;
+      return;
+    }
+    if (rule.allowedNetworkFail && record.state === 'failed') {
+      rule.used += 1;
+      record.expectedFailure = true;
+    }
+  };
   const countFailed = (pathname, method) =>
-    apiRecords.filter((item) => item.seq > authBoundarySeq && matchApi(item, pathname, method) && (item.state === 'failed' || (item.status !== null && item.status >= 400))).length;
+    apiRecords.filter((item) => !item.preAuth && !item.expectedFailure && matchApi(item, pathname, method) && isFailureRecord(item)).length;
   const failedApiDetails = () =>
     JSON.stringify(
       apiRecords
-        .filter((item) => item.seq > authBoundarySeq && (item.state === 'failed' || (item.status !== null && item.status >= 400)))
+        .filter((item) => !item.preAuth && !item.expectedFailure && isFailureRecord(item))
         .map((item) => ({
           seq: item.seq,
           method: item.method,
@@ -528,6 +683,26 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
           failure: item.failure ? redactSafe(item.failure) : null,
         })),
     );
+  const assertStrictPreAuthFailures = () => {
+    const preAuthFailures = apiRecords.filter((item) => item.preAuth && isFailureRecord(item));
+    const unexpected = preAuthFailures.filter((item) => !(
+      item.method === 'GET'
+      && item.pathname === '/dsh-auto-update/status'
+      && (item.status === 401 || item.status === 403 || item.state === 'failed')
+    ));
+    assert.deepEqual(
+      unexpected.map((item) => ({
+        seq: item.seq,
+        method: item.method,
+        pathname: item.pathname,
+        state: item.state,
+        status: item.status,
+        failure: item.failure ? redactSafe(item.failure) : null,
+      })),
+      [],
+      'Unexpected pre-authentication API failures',
+    );
+  };
   const countInFlight = (pathname, method) =>
     apiRecords.filter((item) => matchApi(item, pathname, method) && item.state === 'in-flight').length;
   const inFlightApiDetails = (pathname, method) =>
@@ -560,12 +735,152 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     }
     return null;
   };
+  const latestIssued = (pathname, method) => {
+    for (let i = apiRecords.length - 1; i >= 0; i -= 1) {
+      const item = apiRecords[i];
+      if (matchApi(item, pathname, method)) return item;
+    }
+    return null;
+  };
   const finalizeRecordIfReady = (record) => {
     if (record.state !== 'failed' && record.finished && record.bodyParsed) {
       record.state = 'completed';
     }
   };
+
+  // Reusable UI helpers scoped strictly to SETTINGS_DIALOG / active modal.
+  const settingsDialog = () => page.locator(SETTINGS_DIALOG);
+  const scopeModeSelect = () =>
+    settingsDialog().getByRole('combobox').filter({ has: page.locator('option[value="all"]') });
+  const switchFor = (name) => settingsDialog().getByRole('switch', { name });
+  const manageBtn = (list = '白名单') => settingsDialog().getByRole('button', { name: `管理${list}`, exact: true });
+  const listModal = (list = '白名单') => page.getByRole('dialog', { name: `管理${list}` });
+  const confirmModal = () => page.getByRole('dialog', { name: '保存设置并检查更新？' });
+  const searchInput = (dialog) => dialog.getByRole('textbox', { name: '搜索插件名称或完整包名' });
+  const checkboxFor = (dialog, pkgName) =>
+    dialog.getByRole('checkbox', { name: new RegExp(escapeRe(pkgName)) });
+  const previewRefreshBtn = () => settingsDialog().getByRole('button', { name: '刷新更新范围预览' });
+  const saveBtn = () => settingsDialog().getByRole('button', { name: '保存', exact: true });
+  const runBtn = () => settingsDialog().getByRole('button', { name: '立即检查', exact: true });
+  const assertDirty = async (expected = true) => {
+    for (const pos of ['top', 'bottom']) {
+      await expect(settingsDialog().locator(`[data-unsaved-notice="${pos}"]`)).toHaveCount(expected ? 1 : 0);
+    }
+  };
+
+  const waitNextPreview = async (triggerFn, timeoutMs = 15_000) => {
+    const before = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+    await triggerFn();
+    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: timeoutMs }).toBeGreaterThanOrEqual(before + 1);
+    await waitForNoInFlight(15_000, 'Preview request did not settle');
+    return latestCompleted('/dsh-auto-update/scope/preview', 'POST');
+  };
+
+  const applyScopeDraftInUi = async ({ mode, includeEnabled, excludeEnabled }) => {
+    const select = scopeModeSelect();
+    const curMode = await select.inputValue();
+    const needsSwitchCheck = includeEnabled !== undefined || excludeEnabled !== undefined;
+
+    if (needsSwitchCheck) {
+      if (curMode !== 'enabled') {
+        await waitNextPreview(() => select.selectOption('enabled'));
+      }
+      if (includeEnabled !== undefined) {
+        const inc = switchFor(/^白名单开关/);
+        await expect(inc).toBeEnabled();
+        const checked = (await inc.getAttribute('aria-checked')) === 'true';
+        if (checked !== includeEnabled) {
+          await waitNextPreview(() => inc.click());
+        }
+      }
+      if (excludeEnabled !== undefined) {
+        const exc = switchFor(/^黑名单开关/);
+        await expect(exc).toBeEnabled();
+        const checked = (await exc.getAttribute('aria-checked')) === 'true';
+        if (checked !== excludeEnabled) {
+          await waitNextPreview(() => exc.click());
+        }
+      }
+    }
+
+    const modeNow = await select.inputValue();
+    if (modeNow !== mode) {
+      await waitNextPreview(() => select.selectOption(mode));
+    }
+    await waitForNoInFlight(15_000, 'applyScopeDraftInUi did not settle');
+    return latestCompleted('/dsh-auto-update/scope/preview', 'POST');
+  };
+
+  const saveCurrentDraftAndVerify = async (label = 'save') => {
+    const cfgIssuedBefore = countIssued('/dsh-auto-update/config', 'POST');
+    const cfgCompletedBefore = countCompleted('/dsh-auto-update/config', 'POST');
+    const statusBefore = countCompleted('/dsh-auto-update/status', 'GET');
+    const previewBefore = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+
+    await saveBtn().click();
+    await expect.poll(() => countCompleted('/dsh-auto-update/config', 'POST'), { timeout: 15_000 }).toBe(cfgCompletedBefore + 1);
+    const saveRecord = latestCompleted('/dsh-auto-update/config', 'POST');
+    assert.ok(saveRecord && saveRecord.status === 200 && saveRecord.json?.ok === true, `Expected ${label} HTTP 200 ok=true`);
+
+    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBefore + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBefore + 1);
+    await waitForNoInFlight(15_000, `${label} post-save API requests did not settle`);
+    await assertDirty(false);
+    await expect(saveBtn()).toBeEnabled();
+    await expect(runBtn()).toBeEnabled();
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgIssuedBefore + 1, `${label} should issue exactly 1 POST /config`);
+    return saveRecord.json.config;
+  };
+
+  const verifyProfileUnchanged = async () => {
+    const profile = await host.readDiskProfileState();
+    for (const pkg of FIXTURE_PACKAGES) {
+      assert.equal(profile.installedVersions[pkg.name], '1.0.0', `Expected ${pkg.name}@1.0.0`);
+      assert.equal(profile.bundles.includes(pkg.name), pkg.initialEnabled, `Expected enabled=${pkg.initialEnabled} for ${pkg.name}`);
+    }
+    return profile;
+  };
+
+  const stopHostCleanly = async () => {
+    if (page && !page.isClosed()) {
+      await page.goto('about:blank', { waitUntil: 'load', timeout: 10_000 }).catch(() => {});
+    }
+    await waitForNoInFlight(5_000, 'API requests before host stop').catch(() => {});
+    await (host?.stop?.() ?? hostController?.stop?.());
+    host = null;
+    hostController = null;
+  };
+
+  const startAndLoginHost = async () => {
+    const workDir = process.env.UI4B_WORK_DIR;
+    host = await startDshWeb({
+      workDir,
+      registryUrl: registry.url,
+      timeoutMs: 90_000,
+      onSpawn: (controller) => {
+        hostController = controller;
+      },
+    });
+    const statusBefore = countCompleted('/dsh-auto-update/status', 'GET');
+    const logBefore = countCompleted('/dsh-auto-update/log', 'GET');
+    const previewBefore = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+
+    inAuthBootstrap = true;
+    try {
+      await host.authenticatePage(page);
+    } finally {
+      inAuthBootstrap = false;
+    }
+    assertStrictPreAuthFailures();
+    await openPluginSettingsPage(page, { pageErrors, consoleErrors, clientScripts, redact: redactSafe });
+    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBefore + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBefore + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBefore + 1);
+    await waitForNoInFlight(15_000, 'Post-restart initial requests did not settle');
+  };
+
   const cleanup = async () => {
+    expectedFailureRule = null;
     try {
       await context?.close();
     } finally {
@@ -590,7 +905,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     const workDir = process.env.UI4B_WORK_DIR;
     assertHostedCiRunner(workDir);
     if (!process.env.UI4B_CHROMIUM_PATH) {
-      throw new Error('Refusing UI-4B-1 run: UI4B_CHROMIUM_PATH must point to the prepared Chromium executable.');
+      throw new Error('Refusing UI-4B-2 run: UI4B_CHROMIUM_PATH must point to the prepared Chromium executable.');
     }
 
     try {
@@ -624,6 +939,8 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
           seq: ++apiSeq,
           method: request.method(),
           pathname: url.pathname,
+          preAuth: inAuthBootstrap,
+          expectedFailure: false,
           state: 'in-flight',
           status: null,
           ok: null,
@@ -645,6 +962,8 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
             seq: ++apiSeq,
             method: request.method(),
             pathname: url.pathname,
+            preAuth: inAuthBootstrap,
+            expectedFailure: false,
             state: 'in-flight',
             status: null,
             ok: null,
@@ -658,6 +977,9 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
         }
         record.status = response.status();
         record.ok = response.ok();
+        if (record.status >= 400) {
+          maybeMarkExpectedFailure(record);
+        }
         // Switch registry phase synchronously BEFORE async body parsing when /run responds.
         if (record.pathname === '/dsh-auto-update/run' && record.method === 'POST' && onRunResponseBoundary) {
           const cb = onRunResponseBoundary;
@@ -683,10 +1005,12 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
         if (!record) return;
         record.state = 'failed';
         record.failure = redactSafe(request.failure()?.errorText || 'requestfailed');
+        maybeMarkExpectedFailure(record);
       });
       // Bounded, pathname-only tracking of same-origin script resources for navigation diagnostics.
       page.on('request', (request) => {
         try {
+          if (!host) return;
           const url = new URL(request.url());
           if (url.origin !== host.origin) return;
           let decoded = url.pathname + url.search;
@@ -755,6 +1079,11 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.equal(summary.dshVersion, PINNED_DSH_VERSION);
     assert.equal(summary.productPackage.name, PRODUCT_PKG_NAME);
     assert.ok(summary.productPackage.spec.startsWith('file:'));
+    assert.ok(
+      summary.pluginUninstallCommand === 'remove' || summary.pluginUninstallCommand === 'uninstall',
+      `Expected pluginUninstallCommand to be remove/uninstall, got ${summary.pluginUninstallCommand}`,
+    );
+    removeCommand = summary.pluginUninstallCommand;
 
     const unauthStatus = await fetch(`${host.origin}/dsh-auto-update/status`, {
       cache: 'no-store',
@@ -765,8 +1094,12 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       `Expected unauthenticated /status to reject with 401/403, got ${unauthStatus.status}`,
     );
 
-    await host.authenticatePage(page);
-    authBoundarySeq = apiSeq;
+    inAuthBootstrap = true;
+    try {
+      await host.authenticatePage(page);
+    } finally {
+      inAuthBootstrap = false;
+    }
 
     const logEntries = await host.readHostLogEntries();
     assert.ok(
@@ -788,12 +1121,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       'Unexpected background run/fix/update entry during B01.',
     );
 
-    await openPluginSettingsPage(page, {
-      pageErrors,
-      consoleErrors,
-      clientScripts,
-      redact: redactSafe,
-    });
+    await openPluginSettingsPage(page, { pageErrors, consoleErrors, clientScripts, redact: redactSafe });
     assert.deepEqual(pageErrors, []);
     state.b01 = true;
   });
@@ -801,7 +1129,6 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
   test('B02 verifies authenticated plugin routes, Chinese UI, card order, disk config, and quiet state', async () => {
     assert.ok(state.b01, 'B01 must pass before B02.');
 
-    // Verify unauthenticated rejection using side-effect-free endpoints only (never POST /run anonymously).
     for (const [method, pathname] of [
       ['GET', '/dsh-auto-update/status'],
       ['GET', '/dsh-auto-update/log'],
@@ -864,26 +1191,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     await waitForNoInFlight(10_000, 'B02 status verification request did not settle');
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    const preAuthFailures = apiRecords.filter(
-      (item) => item.seq <= authBoundarySeq && (item.state === 'failed' || (item.status !== null && item.status >= 400)),
-    );
-    const unexpectedPreAuthFailures = preAuthFailures.filter((item) => !(
-      item.method === 'GET'
-      && item.pathname === '/dsh-auto-update/status'
-      && (item.status === 401 || item.status === 403 || item.state === 'failed')
-    ));
-    assert.deepEqual(
-      unexpectedPreAuthFailures.map((item) => ({
-        seq: item.seq,
-        method: item.method,
-        pathname: item.pathname,
-        state: item.state,
-        status: item.status,
-        failure: item.failure ? redactSafe(item.failure) : null,
-      })),
-      [],
-      'Unexpected pre-authentication API failures',
-    );
+    assertStrictPreAuthFailures();
     assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
     assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
     assert.deepEqual(registry.getQueriedPackages('quiet'), []);
@@ -891,6 +1199,8 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.deepEqual(registry.getTarballDownloads(), []);
     assert.deepEqual(registry.getViolations(), []);
     assert.deepEqual(pageErrors, []);
+
+    await captureEvidenceScreenshot(page, settingsDialog(), 'B-S01-settings-scope.png');
     state.b02 = true;
   });
 
@@ -914,7 +1224,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     const previewResponsePromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/dsh-auto-update/scope/preview' && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: '刷新更新范围预览' }).click();
+    await previewRefreshBtn().click();
     const previewResponse = await previewResponsePromise;
     assert.equal(previewResponse.status(), 200);
     const body = await previewResponse.json();
@@ -941,18 +1251,19 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       assert.equal(entry.reason, expectedIncluded ? 'allowlist' : 'not-allowlisted');
     }
 
-    const settingsDialog = page.locator(SETTINGS_DIALOG);
-    await expect(settingsDialog.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
-    await settingsDialog.getByRole('button', { name: /查看插件详情/ }).click();
-    await expect(settingsDialog.getByRole('button', { name: /收起插件详情/ })).toBeVisible();
-    await expect(settingsDialog.getByText('参与检查（2）', { exact: true })).toBeVisible();
-    await expect(settingsDialog.getByText('跳过检查（4）', { exact: true })).toBeVisible();
+    const dlg = settingsDialog();
+    await expect(dlg.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
+    await dlg.getByRole('button', { name: /查看插件详情/ }).click();
+    await expect(dlg.getByRole('button', { name: /收起插件详情/ })).toBeVisible();
+    await expect(dlg.getByText('参与检查（2）', { exact: true })).toBeVisible();
+    await expect(dlg.getByText('跳过检查（4）', { exact: true })).toBeVisible();
     for (const pkg of FIXTURE_PACKAGES) {
-      const escapedName = pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escapedName = escapeRe(pkg.name);
       const statusLabel = pkg.initialEnabled ? '已启用' : '已停用';
       const entryPattern = new RegExp(`^${escapedName}(?:\\s*v1\\.0\\.0\\s*·\\s*${statusLabel})?$`);
-      await expect(settingsDialog.getByText(entryPattern).first()).toBeVisible();
+      await expect(dlg.getByText(entryPattern).first()).toBeVisible();
     }
+    await dlg.getByRole('button', { name: /收起插件详情/ }).click();
 
     await waitForNoInFlight(15_000, 'B03 preview API requests did not settle');
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
@@ -966,162 +1277,1043 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     state.b03 = true;
   });
 
-  test('B09 probe verifies allowlist C/E real check-only run queries only C and E without installing', async () => {
-    test.setTimeout(90_000);
-    assert.ok(state.b01 && state.b02 && state.b03, 'B01-B03 must pass before B09 probe.');
+  test('B04 verifies four scope modes, seven combinations, lock states, and preference retention', async () => {
+    test.setTimeout(120_000);
+    assert.ok(state.b03, 'B03 must pass before B04.');
+    registry.setPhase('b04-matrix', { allowTarball100: false });
 
-    const cfgBeforeSave = countIssued('/dsh-auto-update/config', 'POST');
-    const cfgCompletedBeforeSave = countCompleted('/dsh-auto-update/config', 'POST');
-    const statusBeforeSave = countCompleted('/dsh-auto-update/status', 'GET');
-    const previewBeforeSave = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+    const dlg = settingsDialog();
+    const cfgIssuedBefore = countIssued('/dsh-auto-update/config', 'POST');
+    const runIssuedBefore = countIssued('/dsh-auto-update/run', 'POST');
 
-    const saveBtn = page.getByRole('button', { name: '保存', exact: true });
-    const runBtn = page.getByRole('button', { name: '立即检查', exact: true });
-    await saveBtn.click();
+    await dlg.getByRole('button', { name: /查看插件详情/ }).click();
+    await expect(dlg.getByRole('button', { name: /收起插件详情/ })).toBeVisible();
 
-    await expect.poll(() => countCompleted('/dsh-auto-update/config', 'POST'), { timeout: 15_000 }).toBe(cfgCompletedBeforeSave + 1);
-    const saveRecord = latestCompleted('/dsh-auto-update/config', 'POST');
-    assert.ok(saveRecord && saveRecord.status === 200 && saveRecord.json?.ok === true, 'Expected save HTTP 200 ok=true');
-
-    // Wait until post-save status refresh, preview refresh, and button unlock all settle.
-    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeSave + 1);
-    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeSave + 1);
-    await waitForNoInFlight(15_000, 'B09 post-save API requests did not settle');
-    await expect(page.getByText('已保存')).toBeVisible();
-    await expect(page.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
-    await expect(saveBtn).toBeEnabled();
-    await expect(runBtn).toBeEnabled();
-
-    const diskBefore = await host.readDiskConfig();
-    assert.equal(diskBefore.enabled, false);
-    assert.equal(diskBefore.autoApply, false);
-    assert.deepEqual(diskBefore.updateScope, INITIAL_ALLOWLIST_CONFIG.updateScope);
-
-    const statusBefore = await page.evaluate(async () => {
-      const res = await fetch('/dsh-auto-update/status', {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
+    for (const row of SCOPE_MATRIX) {
+      const previewRec = await applyScopeDraftInUi({
+        mode: row.mode,
+        includeEnabled: row.mode === 'enabled' ? row.includeEnabled : undefined,
+        excludeEnabled: row.mode === 'enabled' ? row.excludeEnabled : undefined,
       });
+      assert.ok(previewRec && previewRec.status === 200 && previewRec.json?.ok === true, `B04 ${row.id} preview failed`);
+      const body = previewRec.json;
+      const expectedIncludedCount = row.expectedLetters.length;
+      const expectedExcludedCount = 6 - expectedIncludedCount;
+      assert.equal(body.total, 6, `B04 ${row.id} total`);
+      assert.equal(body.included, expectedIncludedCount, `B04 ${row.id} included`);
+      assert.equal(body.excluded, expectedExcludedCount, `B04 ${row.id} excluded`);
+
+      for (let i = 0; i < LETTERS.length; i += 1) {
+        const letter = LETTERS[i];
+        const name = PKG_BY_LETTER[letter];
+        const item = body.plugins.find((entry) => entry.name === name);
+        assert.ok(item, `B04 ${row.id} missing ${name}`);
+        assert.equal(item.included, row.expectedLetters.includes(letter), `B04 ${row.id} included mismatch for ${name}`);
+        assert.equal(item.reason, row.reasons[i], `B04 ${row.id} reason mismatch for ${name}`);
+      }
+
+      await expect(dlg.getByText(new RegExp(`${expectedIncludedCount} 个参与检查 · ${expectedExcludedCount} 个跳过`))).toBeVisible();
+      if (expectedIncludedCount > 0) {
+        await expect(dlg.getByText(`参与检查（${expectedIncludedCount}）`, { exact: true })).toBeVisible();
+      } else {
+        await expect(dlg.getByText(/参与检查（/)).toHaveCount(0);
+      }
+      if (expectedExcludedCount > 0) {
+        await expect(dlg.getByText(`跳过检查（${expectedExcludedCount}）`, { exact: true })).toBeVisible();
+      } else {
+        await expect(dlg.getByText(/跳过检查（/)).toHaveCount(0);
+      }
+
+      // Check rendered group membership and reason labels in the DOM.
+      const incHeader = expectedIncludedCount > 0 ? dlg.getByText(`参与检查（${expectedIncludedCount}）`, { exact: true }).locator('..') : null;
+      const excHeader = expectedExcludedCount > 0 ? dlg.getByText(`跳过检查（${expectedExcludedCount}）`, { exact: true }).locator('..') : null;
+      for (let i = 0; i < LETTERS.length; i += 1) {
+        const letter = LETTERS[i];
+        const name = PKG_BY_LETTER[letter];
+        const isInc = row.expectedLetters.includes(letter);
+        const container = isInc ? incHeader : excHeader;
+        const reasonKey = row.mode === 'blocklist' && row.reasons[i] === 'all' ? 'blocklist-all' : row.reasons[i];
+        const expectedText = REASON_LABEL[reasonKey];
+        const rowPattern = new RegExp(`${escapeRe(name)}`);
+        await expect(container.getByText(rowPattern).first()).toBeVisible();
+        await expect(container.getByText(expectedText, { exact: true }).first()).toBeVisible();
+      }
+
+      const incSwitch = switchFor(/^白名单开关/);
+      const excSwitch = switchFor(/^黑名单开关/);
+      if (row.includeSwitch.locked) {
+        await expect(incSwitch).toBeDisabled();
+        await expect(incSwitch).toHaveAttribute('title', '由当前模式决定');
+      } else {
+        await expect(incSwitch).toBeEnabled();
+      }
+      await expect(incSwitch).toHaveAttribute('aria-checked', String(row.includeSwitch.checked));
+
+      if (row.excludeSwitch.locked) {
+        await expect(excSwitch).toBeDisabled();
+        await expect(excSwitch).toHaveAttribute('title', '由当前模式决定');
+      } else {
+        await expect(excSwitch).toBeEnabled();
+      }
+      await expect(excSwitch).toHaveAttribute('aria-checked', String(row.excludeSwitch.checked));
+
+      await expect(manageBtn('白名单')).toBeEnabled();
+      await expect(manageBtn('黑名单')).toBeEnabled();
+
+      if (row.id === 'enabled-both') {
+        await captureEvidenceScreenshot(page, dlg, 'B-S02-enabled-preview.png');
+      }
+    }
+
+    // Switching back from blocklist to enabled must preserve both switch preferences as true (ACE).
+    await waitNextPreview(() => scopeModeSelect().selectOption('enabled'));
+    await expect(switchFor(/^白名单开关/)).toBeChecked();
+    await expect(switchFor(/^黑名单开关/)).toBeChecked();
+    await expect(dlg.getByText(/3 个参与检查 · 3 个跳过/)).toBeVisible();
+
+    // Restore original draft (allowlist, includeEnabled: false, excludeEnabled: false) cleanly.
+    await applyScopeDraftInUi({ mode: 'allowlist', includeEnabled: false, excludeEnabled: false });
+    await assertDirty(false);
+    await dlg.getByRole('button', { name: /收起插件详情/ }).click();
+
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgIssuedBefore);
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runIssuedBefore);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(registry.getQueriedPackages('b04-matrix'), []);
+    assert.deepEqual(registry.getTarballDownloads('b04-matrix'), []);
+    assert.deepEqual(pageErrors, []);
+  });
+
+  test('B05 verifies list management modal search, batch actions, conflicts, cancel rollback, and draft-only confirm', async () => {
+    test.setTimeout(90_000);
+    assert.ok(state.b03, 'B03 must pass before B05.');
+    registry.setPhase('b05-list-modal', { allowTarball100: false });
+
+    const dlg = settingsDialog();
+    const diskBefore = await host.readDiskConfig();
+    const cfgBefore = countIssued('/dsh-auto-update/config', 'POST');
+
+    // In allowlist mode, blocklist is locked off but still manageable and shows C/E conflicts.
+    await manageBtn('黑名单').click();
+    const blockDialog = listModal('黑名单');
+    await expect(blockDialog).toBeVisible();
+    await expect(blockDialog.getByText(/当前模式未使用黑名单/)).toBeVisible();
+    await expect(checkboxFor(blockDialog, PKG_BY_LETTER.C)).toBeDisabled();
+    await expect(checkboxFor(blockDialog, PKG_BY_LETTER.E)).toBeDisabled();
+    await expect(blockDialog.getByText('已在白名单', { exact: true })).toHaveCount(2);
+    await expect(blockDialog.getByText(/已在白名单中的插件，需先从白名单移除后才能添加/)).toBeVisible();
+    await captureEvidenceScreenshot(page, blockDialog, 'B-S03-list-conflict.png');
+    await blockDialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(blockDialog).toHaveCount(0);
+
+    // Switch to enabled with both switches OFF; allowlist is inactive but still editable and respects blocklist conflicts.
+    await applyScopeDraftInUi({ mode: 'enabled', includeEnabled: false, excludeEnabled: false });
+    const previewsBeforeModal = countIssued('/dsh-auto-update/scope/preview', 'POST');
+
+    await manageBtn('白名单').click();
+    const allowDialog = listModal('白名单');
+    await expect(allowDialog).toBeVisible();
+    await expect(allowDialog.getByText('白名单当前已关闭，开启后将使用这些设置。', { exact: true })).toBeVisible();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.B)).toBeDisabled();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.F)).toBeDisabled();
+    await expect(allowDialog.getByText('已在黑名单', { exact: true })).toHaveCount(2);
+
+    // Case-insensitive search by short name and full package name, plus empty match and clear.
+    await searchInput(allowDialog).fill('PLUGIN-A');
+    await expect(allowDialog.getByRole('checkbox')).toHaveCount(1);
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.A)).toBeVisible();
+    await searchInput(allowDialog).fill('@DSH-CI-FIXTURE/PLUGIN-C');
+    await expect(allowDialog.getByRole('checkbox')).toHaveCount(1);
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.C)).toBeChecked();
+    await searchInput(allowDialog).fill('no-such-fixture-xyz');
+    await expect(allowDialog.getByText('没有找到匹配的插件。', { exact: true })).toBeVisible();
+    await expect(allowDialog.getByRole('button', { name: '全选当前列表', exact: true })).toBeDisabled();
+    await expect(allowDialog.getByRole('button', { name: '取消全选当前列表', exact: true })).toBeDisabled();
+    await allowDialog.getByRole('button', { name: '清空搜索', exact: true }).click();
+    await expect(allowDialog.getByRole('checkbox')).toHaveCount(6);
+
+    // Conflict-only filtered view disables both batch buttons.
+    await searchInput(allowDialog).fill('plugin-b');
+    await expect(allowDialog.getByRole('checkbox')).toHaveCount(1);
+    await expect(allowDialog.getByRole('button', { name: '全选当前列表', exact: true })).toBeDisabled();
+    await expect(allowDialog.getByRole('button', { name: '取消全选当前列表', exact: true })).toBeDisabled();
+    await allowDialog.getByRole('button', { name: '清空搜索', exact: true }).click();
+
+    // Filtered batch only modifies visible editable rows (A), preserving hidden C/E.
+    await searchInput(allowDialog).fill('plugin-a');
+    await allowDialog.getByRole('button', { name: '全选当前列表', exact: true }).click();
+    await expect(allowDialog.getByText('找到 1 个 · 共选择 3 项', { exact: true })).toBeVisible();
+    await allowDialog.getByRole('button', { name: '取消全选当前列表', exact: true }).click();
+    await expect(allowDialog.getByText('找到 1 个 · 共选择 2 项', { exact: true })).toBeVisible();
+    await allowDialog.getByRole('button', { name: '清空搜索', exact: true }).click();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.C)).toBeChecked();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.E)).toBeChecked();
+
+    // Full-list batch skips conflicting B/F.
+    await allowDialog.getByRole('button', { name: '全选当前列表', exact: true }).click();
+    await expect(allowDialog.getByText('已选择 4 项', { exact: true })).toBeVisible();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.B)).not.toBeChecked();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.F)).not.toBeChecked();
+    await allowDialog.getByRole('button', { name: '取消全选当前列表', exact: true }).click();
+    await expect(allowDialog.getByText('已选择 0 项', { exact: true })).toBeVisible();
+
+    // Cancel rolls back temporary edits with 0 preview requests.
+    await allowDialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dlg.getByText('白名单（2）', { exact: true })).toBeVisible();
+    assert.equal(countIssued('/dsh-auto-update/scope/preview', 'POST'), previewsBeforeModal);
+
+    // Confirm with no net change issues 0 preview requests.
+    await manageBtn('白名单').click();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.C)).toBeChecked();
+    await expect(checkboxFor(allowDialog, PKG_BY_LETTER.E)).toBeChecked();
+    await allowDialog.getByRole('button', { name: '确定', exact: true }).click();
+    await sleep(200);
+    assert.equal(countIssued('/dsh-auto-update/scope/preview', 'POST'), previewsBeforeModal);
+
+    // Confirm with +A triggers exactly 1 preview request and writes draft only (not disk).
+    await manageBtn('白名单').click();
+    await checkboxFor(allowDialog, PKG_BY_LETTER.A).check();
+    await allowDialog.getByRole('button', { name: '确定', exact: true }).click();
+    await expect.poll(() => countIssued('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBe(previewsBeforeModal + 1);
+    await waitForNoInFlight(15_000, 'B05 confirm preview did not settle');
+    await expect(dlg.getByText('白名单（3）', { exact: true })).toBeVisible();
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBefore);
+    assert.deepEqual(await host.readDiskConfig(), diskBefore);
+
+    // Restore original draft (remove A, return to allowlist).
+    await manageBtn('白名单').click();
+    await checkboxFor(allowDialog, PKG_BY_LETTER.A).uncheck();
+    await allowDialog.getByRole('button', { name: '确定', exact: true }).click();
+    await expect(dlg.getByText('白名单（2）', { exact: true })).toBeVisible();
+    await waitForNoInFlight(15_000, 'B05 restore preview did not settle');
+    await applyScopeDraftInUi({ mode: 'allowlist' });
+    await assertDirty(false);
+
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBefore);
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(registry.getQueriedPackages('b05-list-modal'), []);
+    assert.deepEqual(pageErrors, []);
+  });
+
+  test('B06 verifies real-time preview consistency and ignores stale out-of-order responses without disk writes', async () => {
+    test.setTimeout(90_000);
+    assert.ok(state.b03, 'B03 must pass before B06.');
+    registry.setPhase('b06-preview', { allowTarball100: false });
+
+    const dlg = settingsDialog();
+    const diskBefore = await host.readDiskConfig();
+    const cfgBefore = countIssued('/dsh-auto-update/config', 'POST');
+
+    let intercepted = false;
+    let firstFetchedResolve;
+    let releaseFirstResolve;
+    let firstDoneResolve;
+    const firstFetched = new Promise((resolve) => { firstFetchedResolve = resolve; });
+    const releaseFirst = new Promise((resolve) => { releaseFirstResolve = resolve; });
+    const firstDone = new Promise((resolve) => { firstDoneResolve = resolve; });
+    const safetyTimer = setTimeout(() => releaseFirstResolve(), 15_000);
+
+    const routePattern = '**/dsh-auto-update/scope/preview';
+    const routeHandler = async (route) => {
+      const req = route.request();
+      let postMode = null;
+      try {
+        postMode = JSON.parse(req.postData() || '{}')?.updateScope?.mode ?? null;
+      } catch {
+        postMode = null;
+      }
+      if (!intercepted && req.method() === 'POST' && postMode === 'all') {
+        intercepted = true;
+        try {
+          const realResp = await route.fetch();
+          assert.equal(realResp.status(), 200);
+          const realBody = await realResp.json();
+          assert.equal(realBody.total, 6);
+          assert.equal(realBody.included, 6);
+          assert.equal(realBody.excluded, 0);
+          firstFetchedResolve();
+          await releaseFirst;
+          await route.fulfill({ response: realResp }).catch(() => {});
+        } catch {
+          firstFetchedResolve();
+          await route.continue().catch(() => {});
+        } finally {
+          firstDoneResolve();
+        }
+        return;
+      }
+      await route.continue();
+    };
+
+    expectedFailureRule = {
+      pathname: '/dsh-auto-update/scope/preview',
+      method: 'POST',
+      allowedAbortOnly: true,
+      maxCount: 1,
+      used: 0,
+    };
+    await page.route(routePattern, routeHandler);
+    try {
+      await scopeModeSelect().selectOption('all');
+      await withTimeout(firstFetched, 15_000, 'B06 did not intercept first real preview response');
+
+      // Switch to enabled while real 'all' response is held.
+      await scopeModeSelect().selectOption('enabled');
+      await expect(dlg.getByText(/3 个参与检查 · 3 个跳过/)).toBeVisible({ timeout: 15_000 });
+
+      // Release stale 'all' response and verify it cannot overwrite 'enabled'.
+      releaseFirstResolve();
+      await withTimeout(firstDone, 10_000, 'B06 delayed response did not finish');
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await waitForNoInFlight(15_000, 'B06 preview requests did not settle');
+
+      await expect(scopeModeSelect()).toHaveValue('enabled');
+      await expect(dlg.getByText(/3 个参与检查 · 3 个跳过/)).toBeVisible();
+      await expect(dlg.getByText(/6 个参与检查 · 0 个跳过/)).toHaveCount(0);
+    } finally {
+      clearTimeout(safetyTimer);
+      releaseFirstResolve();
+      await page.unroute(routePattern, routeHandler).catch(() => {});
+      expectedFailureRule = null;
+    }
+
+    await applyScopeDraftInUi({ mode: 'allowlist' });
+    await expect(dlg.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
+    await assertDirty(false);
+
+    assert.deepEqual(await host.readDiskConfig(), diskBefore);
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBefore);
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(registry.getQueriedPackages('b06-preview'), []);
+    assert.deepEqual(pageErrors, []);
+  });
+
+  test('B07 verifies dual unsaved notices, order-insensitive list dirty check, save persistence, and reload consistency', async () => {
+    test.setTimeout(90_000);
+    assert.ok(state.b03, 'B03 must pass before B07.');
+    registry.setPhase('b07-save-reload', { allowTarball100: false });
+
+    const dlg = settingsDialog();
+    await assertDirty(false);
+
+    // Changing draft shows both top and bottom notices; reverting clears both.
+    await waitNextPreview(() => scopeModeSelect().selectOption('enabled'));
+    await assertDirty(true);
+    await waitNextPreview(() => scopeModeSelect().selectOption('allowlist'));
+    await assertDirty(false);
+
+    // Reordering list entries without membership change is not dirty and triggers 0 previews.
+    const previewsBeforeReorder = countIssued('/dsh-auto-update/scope/preview', 'POST');
+    await manageBtn('白名单').click();
+    const allowDialog = listModal('白名单');
+    await checkboxFor(allowDialog, PKG_BY_LETTER.C).uncheck();
+    await checkboxFor(allowDialog, PKG_BY_LETTER.C).check();
+    await allowDialog.getByRole('button', { name: '确定', exact: true }).click();
+    await sleep(200);
+    await assertDirty(false);
+    assert.equal(countIssued('/dsh-auto-update/scope/preview', 'POST'), previewsBeforeReorder);
+
+    // Save allowlist with includeEnabled:true, excludeEnabled:true, cooldownHours:null.
+    await applyScopeDraftInUi({ mode: 'allowlist', includeEnabled: true, excludeEnabled: true });
+    await assertDirty(true);
+    const saved = await saveCurrentDraftAndVerify('B07');
+    await expect(dlg.getByText('已保存', { exact: true })).toBeVisible();
+    assert.equal(saved.cooldownHours, null);
+    assert.equal(saved.updateScope.mode, 'allowlist');
+    assert.equal(saved.updateScope.includeEnabled, true);
+    assert.equal(saved.updateScope.excludeEnabled, true);
+
+    const diskAfter = await host.readDiskConfig();
+    assert.deepEqual(diskAfter, saved);
+
+    const statusResp = await page.evaluate(async () => {
+      const res = await fetch('/dsh-auto-update/status', { credentials: 'same-origin', cache: 'no-store' });
       return res.json();
     });
-    assert.equal(statusBefore.config.enabled, false);
-    assert.equal(statusBefore.config.autoApply, false);
-    assert.equal(statusBefore.running, false);
-    assert.equal(statusBefore.last, null);
-    assert.equal(statusBefore.fix.running, false);
-    assert.deepEqual(statusBefore.config.updateScope, INITIAL_ALLOWLIST_CONFIG.updateScope);
+    await waitForNoInFlight(10_000, 'B07 status check did not settle');
+    assert.deepEqual(statusResp.config, saved);
 
-    const logsBeforeRun = await host.readHostLogEntries();
-    await waitForNoInFlight(10_000, 'B09 pre-run status verification request did not settle');
-    assert.equal(logsBeforeRun.filter((entry) => entry.event === 'checked').length, 0);
-    assert.equal(logsBeforeRun.filter((entry) => entry.event === 'fix-start').length, 0);
-    assert.equal(logsBeforeRun.filter((entry) => entry.event === 'updated').length, 0);
-    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBeforeSave + 1);
+    // Reload browser page and verify persisted state matches.
+    const statusBeforeReload = countCompleted('/dsh-auto-update/status', 'GET');
+    const logBeforeReload = countCompleted('/dsh-auto-update/log', 'GET');
+    const previewBeforeReload = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await openPluginSettingsPage(page, { pageErrors, consoleErrors, clientScripts, redact: redactSafe });
+    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeReload + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBeforeReload + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeReload + 1);
+    await waitForNoInFlight(15_000, 'B07 post-reload requests did not settle');
+
+    await expect(scopeModeSelect()).toHaveValue('allowlist');
+    await expect(dlg.getByText('白名单（2）', { exact: true })).toBeVisible();
+    await expect(dlg.getByText('黑名单（2）', { exact: true })).toBeVisible();
+    await expect(dlg.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
+    await assertDirty(false);
+
+    // Confirm retained switch preferences after reload.
+    await waitNextPreview(() => scopeModeSelect().selectOption('enabled'));
+    await expect(switchFor(/^白名单开关/)).toBeChecked();
+    await expect(switchFor(/^黑名单开关/)).toBeChecked();
+    await waitNextPreview(() => scopeModeSelect().selectOption('allowlist'));
+    await assertDirty(false);
+
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
-    assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
-    assert.deepEqual(registry.getQueriedPackages('preview'), []);
-    assert.deepEqual(registry.getViolations(), []);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(registry.getQueriedPackages('b07-save-reload'), []);
+    assert.deepEqual(pageErrors, []);
+  });
 
-    registry.setPhase('check', { allowTarball100: false });
+  test('B08 verifies uninstalling a listed fixture, uninstalled indicator, modal cancel rollback, and same-version reinstall', async () => {
+    test.setTimeout(180_000);
+    assert.ok(state.b03, 'B03 must pass before B08.');
+    const workDir = process.env.UI4B_WORK_DIR;
+    const target = PKG_BY_LETTER.E;
+
+    // Stop host, uninstall disabled allowlisted fixture E.
+    registry.setPhase('b08-uninstall', { allowTarball100: false });
+    await stopHostCleanly();
+    await uninstallFixturePlugin({
+      workDir,
+      packageName: target,
+      removeCommand,
+      registryUrl: registry.url,
+    });
+
+    // Restart and verify uninstalled state in profile, preview, and modal.
+    registry.setPhase('b08-after-uninstall', { allowTarball100: false });
+    await startAndLoginHost();
+
+    const profileAfterUninstall = await host.readDiskProfileState();
+    assert.equal(profileAfterUninstall.installedVersions[target], null, 'Expected plugin-e uninstalled');
+    assert.ok(!profileAfterUninstall.bundles.includes(target));
+    for (const pkg of FIXTURE_PACKAGES) {
+      if (pkg.name === target) continue;
+      assert.equal(profileAfterUninstall.installedVersions[pkg.name], '1.0.0');
+    }
+
+    const previewAfterUninstall = await waitNextPreview(() => previewRefreshBtn().click());
+    const body = previewAfterUninstall.json;
+    assert.equal(body.total, 5);
+    assert.equal(body.included, 1);
+    assert.equal(body.excluded, 4);
+    assert.deepEqual(body.uninstalled, [{ name: target, list: 'include', installed: false }]);
+
+    const dlg = settingsDialog();
+    await expect(dlg.getByText(/1 个参与检查 · 4 个跳过 · 1 个未安装/)).toBeVisible();
+    await dlg.getByRole('button', { name: /查看插件详情/ }).click();
+    await expect(dlg.getByText('未安装（1）', { exact: true })).toBeVisible();
+    await expect(dlg.getByText('白名单 · 未安装', { exact: true })).toBeVisible();
+    await dlg.getByRole('button', { name: /收起插件详情/ }).click();
+
+    // Remove uninstalled item inside modal then Cancel -> must roll back.
+    await manageBtn('白名单').click();
+    const allowDialog = listModal('白名单');
+    await expect(allowDialog.getByText('未安装（1）', { exact: true })).toBeVisible();
+    await allowDialog.getByRole('button', { name: `移除未安装插件 ${target}`, exact: true }).click();
+    await expect(allowDialog.getByText(target)).toHaveCount(0);
+    await expect(allowDialog.getByText('已选择 1 项', { exact: true })).toBeVisible();
+    await expect(dlg.getByText('白名单（2）', { exact: true })).toBeVisible();
+    await assertDirty(false);
+    await allowDialog.getByRole('button', { name: '取消', exact: true }).click();
+
+    await manageBtn('白名单').click();
+    await expect(allowDialog.getByText('未安装（1）', { exact: true })).toBeVisible();
+    await expect(allowDialog.getByText(target, { exact: true })).toBeVisible();
+    await allowDialog.getByRole('button', { name: '取消', exact: true }).click();
+
+    // Stop host, reinstall ONLY plugin-e@1.0.0 from loopback registry, then disable tarball downloads again.
+    await stopHostCleanly();
+    registry.setPhase('b08-reinstall', {
+      allowTarball100: true,
+      allowedTarball100Packages: [target],
+    });
+    try {
+      await reinstallFixturePlugin({
+        workDir,
+        packageName: target,
+        version: '1.0.0',
+        registryUrl: registry.url,
+      });
+    } finally {
+      registry.setPhase('b08-after-reinstall', { allowTarball100: false });
+    }
+
+    assert.deepEqual(registry.getQueriedPackages('b08-reinstall'), [target]);
+    const reinstallDownloads = registry.getTarballDownloads('b08-reinstall');
+    assert.ok(reinstallDownloads.length >= 1, 'Expected at least 1 tarball download of plugin-e@1.0.0 during B08 reinstall');
+    for (const dl of reinstallDownloads) {
+      assert.equal(dl.packageName, target);
+      assert.equal(dl.version, '1.0.0');
+      assert.equal(Boolean(dl.violation), false);
+    }
+
+    // Restart and confirm matrix restored and retained allowlist entry active again.
+    await startAndLoginHost();
+    await verifyProfileUnchanged();
+    const previewAfterReinstall = await waitNextPreview(() => previewRefreshBtn().click());
+    assert.equal(previewAfterReinstall.json.total, 6);
+    assert.equal(previewAfterReinstall.json.included, 2);
+    assert.equal(previewAfterReinstall.json.excluded, 4);
+    assert.deepEqual(previewAfterReinstall.json.uninstalled, []);
+    await expect(dlg.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(registry.getViolations(), []);
+    assert.deepEqual(pageErrors, []);
+  });
+
+  test('B09 verifies real check-only runs for all seven combinations and empty allowlist without installing', async () => {
+    test.setTimeout(240_000);
+    assert.ok(state.b03, 'B03 must pass before B09.');
+
+    const dlg = settingsDialog();
+    const rounds = [
+      ...SCOPE_MATRIX.map((row) => ({
+        id: row.id,
+        mode: row.mode,
+        includeEnabled: row.includeEnabled,
+        excludeEnabled: row.excludeEnabled,
+        expectedLetters: row.expectedLetters,
+        emptyAllowlist: false,
+      })),
+      {
+        id: 'allowlist-empty',
+        mode: 'allowlist',
+        includeEnabled: true,
+        excludeEnabled: false,
+        expectedLetters: '',
+        emptyAllowlist: true,
+      },
+    ];
+
+    for (const round of rounds) {
+      const prepPhase = `b09-prep-${round.id}`;
+      const checkPhase = `b09-check-${round.id}`;
+      const postPhase = `b09-post-${round.id}`;
+      registry.setPhase(prepPhase, { allowTarball100: false });
+
+      if (round.emptyAllowlist) {
+        await manageBtn('白名单').click();
+        const allowDialog = listModal('白名单');
+        await allowDialog.getByRole('button', { name: '取消全选当前列表', exact: true }).click();
+        await allowDialog.getByRole('button', { name: '确定', exact: true }).click();
+        await expect(dlg.getByText('白名单（0）', { exact: true })).toBeVisible();
+        await waitForNoInFlight(15_000, 'B09 empty allowlist preview did not settle');
+        await applyScopeDraftInUi({ mode: 'allowlist' });
+        await expect(dlg.getByText(/白名单为空，当前不会检查任何插件/)).toBeVisible();
+      } else {
+        await applyScopeDraftInUi({
+          mode: round.mode,
+          includeEnabled: round.mode === 'enabled' ? round.includeEnabled : undefined,
+          excludeEnabled: round.mode === 'enabled' ? round.excludeEnabled : undefined,
+        });
+      }
+
+      if ((await dlg.locator('[data-unsaved-notice="top"]').count()) > 0) {
+        await saveCurrentDraftAndVerify(`B09-${round.id}`);
+      } else {
+        await waitForNoInFlight(15_000, `B09-${round.id} prep did not settle`);
+      }
+
+      const diskBefore = await host.readDiskConfig();
+      assert.equal(diskBefore.enabled, false, `B09 ${round.id} enabled must be false`);
+      assert.equal(diskBefore.autoApply, false, `B09 ${round.id} autoApply must be false`);
+      assert.equal(diskBefore.updateScope.mode, round.mode, `B09 ${round.id} mode mismatch`);
+
+      const statusBeforeObj = await page.evaluate(async () => {
+        const res = await fetch('/dsh-auto-update/status', { credentials: 'same-origin', cache: 'no-store' });
+        return res.json();
+      });
+      assert.equal(statusBeforeObj.config.enabled, false);
+      assert.equal(statusBeforeObj.config.autoApply, false);
+      assert.equal(statusBeforeObj.running, false);
+      assert.equal(statusBeforeObj.fix.running, false);
+      await waitForNoInFlight(10_000, `B09-${round.id} pre-run status did not settle`);
+
+      const checkedLogsBefore = (await host.readHostLogEntries()).filter((e) => e.event === 'checked').length;
+      const runIssuedBefore = countIssued('/dsh-auto-update/run', 'POST');
+      const runCompletedBefore = countCompleted('/dsh-auto-update/run', 'POST');
+      const statusBeforeRun = countCompleted('/dsh-auto-update/status', 'GET');
+      const logBeforeRun = countCompleted('/dsh-auto-update/log', 'GET');
+      const previewBeforeRun = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+
+      assert.deepEqual(registry.getQueriedPackages(prepPhase), [], `Unexpected query during ${prepPhase}`);
+
+      registry.setPhase(checkPhase, { allowTarball100: false });
+      runBoundaryCrossed = false;
+      onRunResponseBoundary = () => {
+        runBoundaryCrossed = true;
+        registry.setPhase(postPhase, { allowTarball100: false });
+      };
+
+      await runBtn().click();
+      await expect.poll(() => countCompleted('/dsh-auto-update/run', 'POST'), { timeout: 60_000 }).toBe(runCompletedBefore + 1);
+      assert.equal(runBoundaryCrossed, true, `B09 ${round.id} missed /run boundary transition`);
+      const runRecord = latestCompleted('/dsh-auto-update/run', 'POST');
+      assert.ok(runRecord && runRecord.status === 200 && runRecord.json, `B09 ${round.id} invalid /run response`);
+      const runBody = runRecord.json;
+
+      const expectedNames = lettersToSortedNames(round.expectedLetters);
+      const expectedEligible = expectedNames.length;
+      const expectedExcluded = 6 - expectedEligible;
+
+      if (round.emptyAllowlist) {
+        await expect(dlg.getByText(`当前更新范围（allowlist）内没有需要检查的插件（已跳过 ${expectedExcluded} 个）`)).toBeVisible();
+        await expect(dlg.getByText('出错了', { exact: true })).toHaveCount(0);
+      } else {
+        await expect(dlg.getByText(`检查 ${expectedEligible} 个，发现 ${expectedEligible} 个可更新（只检查，不安装）`)).toBeVisible();
+      }
+
+      await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeRun + 1);
+      await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBeforeRun + 1);
+      await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeRun + 1);
+      await waitForNoInFlight(15_000, `B09-${round.id} post-run refreshes did not settle`);
+      await expect(runBtn()).toBeEnabled();
+      await expect(saveBtn()).toBeEnabled();
+
+      assert.equal(runBody.ok, true);
+      assert.equal(runBody.error, null);
+      assert.equal(runBody.skipped, null);
+      assert.equal(runBody.result.source, 'pluginManager');
+      assert.equal(runBody.result.checked, expectedEligible);
+      assert.equal(runBody.result.updatable, expectedEligible);
+      assert.deepEqual(runBody.result.scope, { mode: round.mode, eligible: expectedEligible, excluded: expectedExcluded });
+      assert.deepEqual(runBody.result.applied, []);
+      assert.deepEqual(runBody.result.failed, []);
+      const skippedNames = (runBody.result.skipped || []).map((item) => item.name).sort();
+      assert.deepEqual(skippedNames, expectedNames);
+      for (const item of runBody.result.skipped || []) {
+        assert.equal(item.reason, 'autoApply=false');
+      }
+
+      const logEntries = await host.readHostLogEntries();
+      const checkedLogs = logEntries.filter((e) => e.event === 'checked');
+      assert.equal(checkedLogs.length, checkedLogsBefore + 1, `B09 ${round.id} expected +1 checked log`);
+      const latestChecked = checkedLogs.at(-1);
+      assert.equal(latestChecked.data?.checked, expectedEligible);
+      assert.equal(latestChecked.data?.updatable, expectedEligible);
+      assert.equal(latestChecked.data?.applied, 0);
+      assert.equal(latestChecked.data?.failed, 0);
+      assert.equal(logEntries.filter((e) => e.event === 'native-list-failed').length, 0);
+      assert.equal(logEntries.filter((e) => e.event === 'fix-start').length, 0);
+      assert.equal(logEntries.filter((e) => e.event === 'updated').length, 0);
+
+      assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runIssuedBefore + 1);
+      assert.deepEqual(registry.getQueriedPackages(checkPhase), expectedNames, `B09 ${round.id} check queries mismatch`);
+      assert.deepEqual(registry.getQueriedPackages(postPhase), [], `B09 ${round.id} post-check must be quiet`);
+      assert.deepEqual(registry.getTarballDownloads(checkPhase), []);
+      assert.deepEqual(registry.getTarballDownloads(postPhase), []);
+      assert.deepEqual(registry.getViolations(), []);
+      await verifyProfileUnchanged();
+    }
+
+    // Restore allowlist C/E + B/F and save.
+    registry.setPhase('b09-restore', { allowTarball100: false });
+    await manageBtn('白名单').click();
+    const allowDialog = listModal('白名单');
+    await checkboxFor(allowDialog, PKG_BY_LETTER.C).check();
+    await checkboxFor(allowDialog, PKG_BY_LETTER.E).check();
+    await allowDialog.getByRole('button', { name: '确定', exact: true }).click();
+    await waitForNoInFlight(15_000, 'B09 restore preview did not settle');
+    await expect(dlg.getByText('白名单（2）', { exact: true })).toBeVisible();
+    await saveCurrentDraftAndVerify('B09-restore');
+    assert.deepEqual(registry.getQueriedPackages('b09-restore'), []);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(pageErrors, []);
+  });
+
+  test('B10 verifies unsaved save-and-check confirmation, cancel, single save-then-run, and real disk write failure', async () => {
+    test.setTimeout(120_000);
+    assert.ok(state.b03, 'B03 must pass before B10.');
+
+    const dlg = settingsDialog();
+    const cfgBefore = countIssued('/dsh-auto-update/config', 'POST');
+    const runBefore = countIssued('/dsh-auto-update/run', 'POST');
+
+    // Part 1: Unsaved change -> confirm dialog -> Cancel (0 /config, 0 /run).
+    registry.setPhase('b10-cancel', { allowTarball100: false });
+    await applyScopeDraftInUi({ mode: 'blocklist' });
+    await assertDirty(true);
+    await runBtn().click();
+    const confirm = confirmModal();
+    await expect(confirm).toBeVisible();
+    await expect(confirm.getByText('排除黑名单插件', { exact: true })).toBeVisible();
+    await expect(confirm.getByText('4 个插件', { exact: true })).toBeVisible();
+    await expect(confirm.getByText('只检查，不安装', { exact: true })).toBeVisible();
+    await captureEvidenceScreenshot(page, confirm, 'B-S04-save-confirm.png');
+    await confirm.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await assertDirty(true);
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBefore);
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runBefore);
+    assert.deepEqual(registry.getQueriedPackages('b10-cancel'), []);
+
+    // Part 2: Confirm Save & Check -> 1 /config then 1 /run using new blocklist scope (ACDE).
+    registry.setPhase('b10-save-and-run', { allowTarball100: false });
     runBoundaryCrossed = false;
     onRunResponseBoundary = () => {
       runBoundaryCrossed = true;
-      registry.setPhase('post-check', { allowTarball100: false });
+      registry.setPhase('b10-post-run', { allowTarball100: false });
     };
-    const statusBeforeRun = countCompleted('/dsh-auto-update/status', 'GET');
-    const logBeforeRun = countCompleted('/dsh-auto-update/log', 'GET');
-    const previewBeforeRun = countCompleted('/dsh-auto-update/scope/preview', 'POST');
+    const cfgCompBefore = countCompleted('/dsh-auto-update/config', 'POST');
+    const runCompBefore = countCompleted('/dsh-auto-update/run', 'POST');
+    const statusBefore = countCompleted('/dsh-auto-update/status', 'GET');
+    const logBefore = countCompleted('/dsh-auto-update/log', 'GET');
+    const previewBefore = countCompleted('/dsh-auto-update/scope/preview', 'POST');
 
-    await runBtn.click();
-    await expect.poll(() => countCompleted('/dsh-auto-update/run', 'POST'), { timeout: 60_000 }).toBe(1);
-    assert.equal(runBoundaryCrossed, true, 'Expected synchronous /run response phase boundary transition.');
-    const runRecord = latestCompleted('/dsh-auto-update/run', 'POST');
-    assert.ok(runRecord && runRecord.status === 200 && runRecord.json, 'Expected single /run HTTP 200 response');
-    const runBody = runRecord.json;
+    await runBtn().click();
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole('button', { name: '保存并检查', exact: true }).click();
+    await expect.poll(() => countCompleted('/dsh-auto-update/config', 'POST'), { timeout: 15_000 }).toBe(cfgCompBefore + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/run', 'POST'), { timeout: 60_000 }).toBe(runCompBefore + 1);
+    assert.equal(runBoundaryCrossed, true);
 
-    // Wait for post-run UI summary, status/log/preview refreshes, and button unlock (all strictly in post-check phase).
-    await expect(page.getByText('检查 2 个，发现 2 个可更新（只检查，不安装）')).toBeVisible();
-    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeRun + 1);
-    await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBeforeRun + 1);
-    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeRun + 1);
-    await waitForNoInFlight(15_000, 'B09 post-run refresh API requests did not settle');
-    await expect(runBtn).toBeEnabled();
-    await expect(saveBtn).toBeEnabled();
+    const cfgRec = latestCompleted('/dsh-auto-update/config', 'POST');
+    const runRec = latestCompleted('/dsh-auto-update/run', 'POST');
+    assert.ok(cfgRec.seq < runRec.seq, 'Expected POST /config to be issued before POST /run');
+    assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBefore + 1);
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runBefore + 1);
+    await expect(dlg.getByText('已保存；检查 4 个，发现 4 个可更新（只检查，不安装）')).toBeVisible();
+    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBefore + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBefore + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBefore + 1);
+    await waitForNoInFlight(15_000, 'B10 save-and-run post requests did not settle');
+    await assertDirty(false);
+    assert.equal((await host.readDiskConfig()).updateScope.mode, 'blocklist');
+    assert.deepEqual(registry.getQueriedPackages('b10-save-and-run'), lettersToSortedNames('ACDE'));
+    assert.deepEqual(registry.getQueriedPackages('b10-post-run'), []);
 
-    const postRunPreview = latestCompleted('/dsh-auto-update/scope/preview', 'POST');
-    assert.ok(postRunPreview && postRunPreview.status === 200 && postRunPreview.json?.ok === true, 'Expected post-run preview HTTP 200 ok=true');
-    assert.equal(postRunPreview.json.total, 6);
-    assert.equal(postRunPreview.json.included, 2);
-    assert.equal(postRunPreview.json.excluded, 4);
+    // Part 3: Real save failure via read-only auto-update dir (0555) -> HTTP 500, 0 /run issued.
+    registry.setPhase('b10-save-fail', { allowTarball100: false });
+    const autoUpdateDir = path.join(host.dshHome, 'auto-update');
+    await applyScopeDraftInUi({ mode: 'allowlist' });
+    await assertDirty(true);
 
-    assert.equal(runBody.ok, true);
-    assert.equal(runBody.error, null);
-    assert.equal(runBody.skipped, null);
-    assert.ok(runBody.result, 'Expected run result payload');
-    assert.equal(runBody.result.source, 'pluginManager');
-    assert.equal(runBody.result.checked, 2);
-    assert.equal(runBody.result.updatable, 2);
-    assert.deepEqual(runBody.result.scope, { mode: 'allowlist', eligible: 2, excluded: 4 });
-    assert.deepEqual(runBody.result.applied, []);
-    assert.deepEqual(runBody.result.failed, []);
-
-    const expectedChecked = ['@dsh-ci-fixture/plugin-c', '@dsh-ci-fixture/plugin-e'];
-    const skippedNames = (runBody.result.skipped || []).map((item) => item.name).sort();
-    assert.deepEqual(skippedNames, expectedChecked);
-    for (const item of runBody.result.skipped || []) {
-      assert.equal(item.reason, 'autoApply=false');
+    const cfgBeforeFail = countIssued('/dsh-auto-update/config', 'POST');
+    const runBeforeFail = countIssued('/dsh-auto-update/run', 'POST');
+    expectedFailureRule = {
+      pathname: '/dsh-auto-update/config',
+      method: 'POST',
+      allowedStatus: 500,
+      maxCount: 1,
+      used: 0,
+    };
+    await chmod(autoUpdateDir, 0o555);
+    try {
+      await runBtn().click();
+      await expect(confirm).toBeVisible();
+      await confirm.getByRole('button', { name: '保存并检查', exact: true }).click();
+      await expect(dlg.getByText(/保存失败：写入设置文件失败/)).toBeVisible({ timeout: 15_000 });
+      await waitForNoInFlight(15_000, 'B10 failed save did not settle');
+      assert.equal(expectedFailureRule.used, 1, 'Expected real HTTP 500 from POST /config');
+      assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBeforeFail + 1);
+      assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runBeforeFail, 'Save failure must not start /run');
+      await assertDirty(true);
+      assert.equal((await host.readDiskConfig()).updateScope.mode, 'blocklist');
+      assert.deepEqual(registry.getQueriedPackages('b10-save-fail'), []);
+    } finally {
+      expectedFailureRule = null;
+      await chmod(autoUpdateDir, 0o755);
     }
 
-    const logEntries = await host.readHostLogEntries();
-    const checkedLogs = logEntries.filter((entry) => entry.event === 'checked');
-    assert.equal(checkedLogs.length, 1, `Expected exactly 1 checked log entry, got ${checkedLogs.length}`);
-    assert.equal(checkedLogs[0].data?.checked, 2);
-    assert.equal(checkedLogs[0].data?.updatable, 2);
-    assert.equal(checkedLogs[0].data?.applied, 0);
-    assert.equal(checkedLogs[0].data?.failed, 0);
-    assert.equal(logEntries.filter((entry) => entry.event === 'native-list-failed').length, 0);
-    assert.equal(logEntries.filter((entry) => entry.event === 'fix-start').length, 0);
-    assert.equal(logEntries.filter((entry) => entry.event === 'updated').length, 0);
+    // Confirm saving recovers cleanly once directory is writable again.
+    await saveCurrentDraftAndVerify('B10-recover-allowlist');
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(pageErrors, []);
+  });
 
+  test('B11 verifies configuration persistence across reload and full isolated DSH Web host restart with zero automatic checks', async () => {
+    test.setTimeout(150_000);
+    assert.ok(state.b03, 'B03 must pass before B11.');
+    registry.setPhase('b11-persist', { allowTarball100: false });
+
+    const dlg = settingsDialog();
+    await applyScopeDraftInUi({ mode: 'blocklist', includeEnabled: true, excludeEnabled: false });
+    const saved = await saveCurrentDraftAndVerify('B11-save');
+    assert.equal(saved.cooldownHours, null);
+    assert.equal(saved.updateScope.mode, 'blocklist');
+    assert.equal(saved.updateScope.includeEnabled, true);
+    assert.equal(saved.updateScope.excludeEnabled, false);
+
+    const checkedLogsBefore = (await host.readHostLogEntries()).filter((e) => e.event === 'checked').length;
+    const runIssuedBefore = countIssued('/dsh-auto-update/run', 'POST');
+
+    // Reload browser page.
+    const statusBeforeReload = countCompleted('/dsh-auto-update/status', 'GET');
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await openPluginSettingsPage(page, { pageErrors, consoleErrors, clientScripts, redact: redactSafe });
+    await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeReload + 1);
+    await waitForNoInFlight(15_000, 'B11 reload did not settle');
+    await expect(scopeModeSelect()).toHaveValue('blocklist');
+    await expect(dlg.getByText(/4 个参与检查 · 2 个跳过/)).toBeVisible();
+    await assertDirty(false);
+
+    // Full isolated DSH Web host restart.
+    const oldPid = host.pid;
+    await stopHostCleanly();
+    registry.setPhase('b11-after-restart', { allowTarball100: false });
+    await startAndLoginHost();
+    assert.ok(host.pid && host.pid !== oldPid, `Expected new DSH Web PID after restart (old=${oldPid}, new=${host.pid})`);
+
+    const diskAfter = await host.readDiskConfig();
+    assert.deepEqual(diskAfter, saved);
     const statusAfter = await page.evaluate(async () => {
-      const res = await fetch('/dsh-auto-update/status', {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
-      });
+      const res = await fetch('/dsh-auto-update/status', { credentials: 'same-origin', cache: 'no-store' });
       return res.json();
     });
-    assert.equal(statusAfter.running, false);
-    assert.equal(statusAfter.fix.running, false);
+    await waitForNoInFlight(10_000, 'B11 post-restart status did not settle');
+    assert.deepEqual(statusAfter.config, saved);
 
-    const profileAfter = await host.readDiskProfileState();
-    for (const pkg of FIXTURE_PACKAGES) {
-      assert.equal(profileAfter.installedVersions[pkg.name], '1.0.0');
-      assert.equal(profileAfter.bundles.includes(pkg.name), pkg.initialEnabled);
+    await expect(scopeModeSelect()).toHaveValue('blocklist');
+    await expect(dlg.getByText('白名单（2）', { exact: true })).toBeVisible();
+    await expect(dlg.getByText('黑名单（2）', { exact: true })).toBeVisible();
+    await expect(dlg.getByText(/4 个参与检查 · 2 个跳过/)).toBeVisible();
+    await assertDirty(false);
+
+    // Verify retained switch preferences survived restart.
+    await waitNextPreview(() => scopeModeSelect().selectOption('enabled'));
+    await expect(switchFor(/^白名单开关/)).toBeChecked();
+    await expect(switchFor(/^黑名单开关/)).not.toBeChecked();
+    await waitNextPreview(() => scopeModeSelect().selectOption('blocklist'));
+    await assertDirty(false);
+
+    await verifyProfileUnchanged();
+    assert.equal((await host.readHostLogEntries()).filter((e) => e.event === 'checked').length, checkedLogsBefore);
+    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runIssuedBefore);
+    assert.deepEqual(registry.getQueriedPackages('b11-persist'), []);
+    assert.deepEqual(registry.getQueriedPackages('b11-after-restart'), []);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.deepEqual(pageErrors, []);
+  });
+
+  test('B12 verifies real theme switching, narrow viewport, modal focus loop, and real preview error retry spacing', async () => {
+    test.setTimeout(120_000);
+    assert.ok(state.b03, 'B03 must pass before B12.');
+    registry.setPhase('b12-ui', { allowTarball100: false });
+
+    const dlg = settingsDialog();
+
+    // 1. Real theme switching (emulateMedia first; fallback to real DSH General/Appearance toggle).
+    const readBgColors = () => page.evaluate(() => {
+      const settings = document.querySelector('[role="dialog"][data-shortcut-modal="settings"]');
+      return {
+        dialogBg: settings ? getComputedStyle(settings).backgroundColor : null,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      };
+    });
+    const waitTwoFrames = () =>
+      page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await waitTwoFrames();
+    const darkColors = await readBgColors();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await waitTwoFrames();
+    const lightColors = await readBgColors();
+
+    let themeSwitched = darkColors.dialogBg !== lightColors.dialogBg || darkColors.bodyBg !== lightColors.bodyBg;
+    if (!themeSwitched) {
+      const generalBtn = await firstVisible(dlg.getByRole('button', { name: RE_GENERAL_NAV }));
+      if (generalBtn) {
+        await generalBtn.click();
+        await waitTwoFrames();
+        const lightRadio = await firstVisible(
+          dlg.getByRole('radio', { name: /浅色|Light/i }).or(dlg.getByRole('button', { name: /浅色|Light/i })),
+        );
+        const darkRadio = await firstVisible(
+          dlg.getByRole('radio', { name: /深色|Dark/i }).or(dlg.getByRole('button', { name: /深色|Dark/i })),
+        );
+        if (lightRadio && darkRadio) {
+          await lightRadio.click();
+          await waitTwoFrames();
+          const switchedLight = await readBgColors();
+          await darkRadio.click();
+          await waitTwoFrames();
+          const switchedDark = await readBgColors();
+          themeSwitched = switchedLight.dialogBg !== switchedDark.dialogBg || switchedLight.bodyBg !== switchedDark.bodyBg;
+        }
+        const pluginBtn = await waitForVisibleIn(dlg, 'button', RE_PLUGIN_ENTRY, 10_000);
+        if (pluginBtn) await pluginBtn.click();
+        await expect(dlg.getByText('更新范围', { exact: true })).toBeVisible({ timeout: 10_000 });
+      }
+    }
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await waitTwoFrames();
+    assert.ok(themeSwitched, '[BLOCKED:theme-switch] Neither emulateMedia nor real DSH theme toggle changed computed background color.');
+
+    // 2. Narrow viewport (480x720): no abnormal horizontal overflow, reachable actions, scrollable modal list.
+    await page.setViewportSize({ width: 480, height: 720 });
+    try {
+      await waitTwoFrames();
+      const overflowInfo = await page.evaluate(() => {
+        const settings = document.querySelector('[role="dialog"][data-shortcut-modal="settings"]');
+        return {
+          docScroll: document.documentElement.scrollWidth,
+          winInner: window.innerWidth,
+          dlgScroll: settings ? settings.scrollWidth : 0,
+          dlgClient: settings ? settings.clientWidth : 0,
+        };
+      });
+      assert.ok(overflowInfo.docScroll <= overflowInfo.winInner + 1, `Horizontal overflow on narrow viewport: ${JSON.stringify(overflowInfo)}`);
+      assert.ok(overflowInfo.dlgScroll <= overflowInfo.dlgClient + 1, `Horizontal overflow in settings dialog: ${JSON.stringify(overflowInfo)}`);
+
+      for (const control of [manageBtn('白名单'), saveBtn(), runBtn()]) {
+        await control.scrollIntoViewIfNeeded();
+        await expect(control).toBeVisible();
+        const box = await control.boundingBox();
+        assert.ok(box && box.x >= -1 && box.x + box.width <= 481, 'Control exceeds narrow viewport width');
+      }
+
+      await manageBtn('白名单').click();
+      const narrowListModal = listModal('白名单');
+      await expect(narrowListModal).toBeVisible();
+      const modalOverflow = await narrowListModal.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+      assert.ok(modalOverflow.scroll <= modalOverflow.client + 1, `Narrow modal overflow: ${JSON.stringify(modalOverflow)}`);
+      await checkboxFor(narrowListModal, PKG_BY_LETTER.F).scrollIntoViewIfNeeded();
+      await expect(checkboxFor(narrowListModal, PKG_BY_LETTER.F)).toBeVisible();
+      await narrowListModal.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(narrowListModal).toHaveCount(0);
+
+      await dlg.getByText('更新范围', { exact: true }).scrollIntoViewIfNeeded();
+      await captureEvidenceScreenshot(page, dlg, 'B-S05-narrow-viewport.png');
+    } finally {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await waitTwoFrames();
     }
 
-    await waitForNoInFlight(10_000, 'B09 post-run status verification request did not settle');
-    assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 1);
-    assert.equal(countCompleted('/dsh-auto-update/run', 'POST'), 1);
-    assert.equal(countFailed('/dsh-auto-update/run', 'POST'), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight('/dsh-auto-update/run', 'POST'), 0, `Unexpected in-flight /run requests: ${inFlightApiDetails('/dsh-auto-update/run', 'POST')}`);
-    assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
-    assert.deepEqual(registry.getQueriedPackages('quiet'), []);
-    assert.deepEqual(registry.getQueriedPackages('preview'), []);
-    assert.deepEqual(registry.getQueriedPackages('check'), expectedChecked);
-    assert.deepEqual(registry.getQueriedPackages('post-check'), []);
-    assert.deepEqual(registry.getUnexpectedQueries(), []);
-    assert.deepEqual(registry.getTarballDownloads(), []);
-    assert.deepEqual(registry.getViolations(), []);
+    // 3. Modals: backdrop keeps open, bidirectional Tab/Shift+Tab loop, close & Escape focus restoration.
+    const verifyModalFocus = async ({ kind, trigger, getModal, initialFocus, expectedConflictSkip }) => {
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      const modal = getModal();
+      await expect(modal).toBeVisible();
+      await expect(initialFocus(modal)).toBeFocused();
 
+      // Click backdrop outside the modal bounding box.
+      const box = await modal.boundingBox();
+      assert.ok(box && box.x > 10 && box.y > 10, `Expected backdrop space around ${kind} modal`);
+      await page.mouse.click(2, 2);
+      await expect(modal).toBeVisible();
+      await page.keyboard.press('Shift+Tab');
+      const insideAfterBackdrop = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]:not([data-shortcut-modal="settings"])')));
+      assert.equal(insideAfterBackdrop, true, `${kind} modal lost focus trap after backdrop click`);
+
+      // Bidirectional wrap check.
+      await initialFocus(modal).focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(modal.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(initialFocus(modal)).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Shift+Tab');
+      const lastLabel = kind === 'list' ? '确定' : '保存并检查';
+      await expect(modal.getByRole('button', { name: lastLabel, exact: true })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(modal.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
+
+      if (expectedConflictSkip) {
+        const visited = [];
+        for (let i = 0; i < 12; i += 1) {
+          await page.keyboard.press('Tab');
+          visited.push(await page.evaluate(() => ({
+            label: document.activeElement?.getAttribute('aria-label') || '',
+            disabled: Boolean(document.activeElement?.matches(':disabled')),
+          })));
+        }
+        assert.ok(visited.every((v) => !v.disabled), 'Tab loop must skip disabled controls');
+        assert.ok(!visited.some((v) => v.label.includes(PKG_BY_LETTER.B) || v.label.includes(PKG_BY_LETTER.F)), 'Tab loop must skip conflicting rows');
+      }
+
+      // Close button restores focus.
+      await modal.getByRole('button', { name: '关闭', exact: true }).click();
+      await expect(modal).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+
+      // Escape closes child modal, restores focus, and outer SETTINGS_DIALOG MUST stay open.
+      await trigger.click();
+      await expect(modal).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(modal).toHaveCount(0);
+      const outerVisible = await dlg.isVisible().catch(() => false);
+      assert.equal(outerVisible, true, `[HOST-COMPAT] Escape in ${kind} modal also closed outer SETTINGS_DIALOG`);
+      await expect(trigger).toBeFocused();
+    };
+
+    await verifyModalFocus({
+      kind: 'list',
+      trigger: manageBtn('白名单'),
+      getModal: () => listModal('白名单'),
+      initialFocus: (m) => searchInput(m),
+      expectedConflictSkip: true,
+    });
+
+    // Make draft temporarily dirty so clicking 立即检查 opens confirmation modal.
+    await waitNextPreview(() => scopeModeSelect().selectOption('enabled'));
+    try {
+      await verifyModalFocus({
+        kind: 'confirmation',
+        trigger: runBtn(),
+        getModal: () => confirmModal(),
+        initialFocus: (m) => m.getByRole('button', { name: '取消', exact: true }),
+        expectedConflictSkip: false,
+      });
+    } finally {
+      await waitNextPreview(() => scopeModeSelect().selectOption('blocklist'));
+    }
+
+    // 4. Real preview error & retry spacing via brief context.setOffline(true) (zero forged responses).
+    expectedFailureRule = {
+      pathname: '/dsh-auto-update/scope/preview',
+      method: 'POST',
+      allowedNetworkFail: true,
+      maxCount: 1,
+      used: 0,
+    };
+    const errorNoticeText = dlg.getByText(/^更新范围预览失败：/);
+    try {
+      await context.setOffline(true);
+      await previewRefreshBtn().click();
+      await expect(errorNoticeText).toBeVisible({ timeout: 10_000 });
+    } finally {
+      await context.setOffline(false);
+    }
+    const usedOfflineFailure = expectedFailureRule.used;
+    expectedFailureRule = null;
+    assert.equal(usedOfflineFailure, 1, 'Expected exactly 1 real offline failure for POST /scope/preview');
+
+    const spacing = await errorNoticeText.evaluate((el) => {
+      const container = el.parentElement;
+      const retryBtn = container ? Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === '重新加载') : null;
+      const retryWrap = retryBtn ? retryBtn.parentElement : null;
+      return {
+        marginTop: container ? getComputedStyle(container).marginTop : null,
+        marginBottom: container ? getComputedStyle(container).marginBottom : null,
+        retryMarginTop: retryWrap ? getComputedStyle(retryWrap).marginTop : null,
+      };
+    });
+    assert.deepEqual(spacing, { marginTop: '8px', marginBottom: '12px', retryMarginTop: '8px' });
+
+    const recoveryPreview = await waitNextPreview(() => dlg.getByRole('button', { name: '重新加载', exact: true }).click());
+    assert.equal(recoveryPreview.status, 200);
+    await expect(errorNoticeText).toHaveCount(0);
+    await expect(dlg.getByText(/4 个参与检查 · 2 个跳过/)).toBeVisible();
+
+    // Final global invariants across the entire UI-4B-2 run.
+    for (const fileName of SCREENSHOT_FILES) {
+      const info = await stat(path.join(process.env.UI4B_SCREENSHOTS, fileName));
+      assert.ok(info.isFile() && info.size > 0, `Missing or empty evidence screenshot: ${fileName}`);
+    }
+    assert.deepEqual(registry.getViolations(), []);
+    assert.deepEqual(registry.getUnexpectedQueries(), []);
+    assert.deepEqual(registry.getTarballDownloadsExcept(['b08-reinstall']), []);
+    assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures: ${failedApiDetails()}`);
+    assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(
-      consoleErrors.filter((msg) => !/Failed to load resource/.test(msg)),
+      consoleErrors.filter((msg) => !/Failed to load resource|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_ABORTED/.test(msg)),
       [],
       `Unexpected console errors: ${redactSafe(JSON.stringify(consoleErrors))}`,
     );

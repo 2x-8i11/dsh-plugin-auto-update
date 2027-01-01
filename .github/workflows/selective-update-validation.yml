@@ -171,7 +171,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Check Node version and UI-4B-1 script syntax
+      - name: Check Node version and UI-4B-2 script syntax
         shell: bash
         run: |
           node --input-type=module -e "import { assertNodeVersion } from './ci/dsh-web.mjs'; console.log('Node:', assertNodeVersion());"
@@ -203,7 +203,7 @@ jobs:
           printf '%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$work_dir/.ui4b-run-id"
           printf 'UI4B_WORK_DIR=%s\n' "$work_dir" >> "$GITHUB_ENV"
           UI4B_WORK_DIR="$work_dir" UI4B_REPO_DIR="$GITHUB_WORKSPACE" node ci/dsh-web.mjs prepare
-      - name: Run UI-4B-1 in isolated loopback-only network namespace
+      - name: Run UI-4B-2 in isolated loopback-only network namespace
         id: dsh_web
         shell: bash
         env:
@@ -231,7 +231,7 @@ jobs:
           chromium_exec="$(cd ci && node --input-type=module -e "import { chromium } from '@playwright/test'; console.log(chromium.executablePath());")"
           test -x "$chromium_exec"
 
-          mkdir -p "$UI4B_WORK_DIR/pw-home" "$UI4B_WORK_DIR/pw-cache" "$UI4B_WORK_DIR/pw-config" "$UI4B_WORK_DIR/tmp"
+          mkdir -p "$UI4B_WORK_DIR/pw-home" "$UI4B_WORK_DIR/pw-cache" "$UI4B_WORK_DIR/pw-config" "$UI4B_WORK_DIR/tmp" "$UI4B_WORK_DIR/screenshots"
 
           # Run non-root inside isolated loopback-only netns with real runner identity and isolated HOME/cache (no Actions credentials).
           sudo ip netns exec "$netns_name" runuser -u "$runner_user" -- \
@@ -254,6 +254,7 @@ jobs:
               PLAYWRIGHT_JSON_OUTPUT_FILE="$PLAYWRIGHT_JSON_OUTPUT_FILE" \
               UI4B_ALLOW_HOST_EXEC="1" \
               UI4B_WORK_DIR="$UI4B_WORK_DIR" \
+              UI4B_SCREENSHOTS="$UI4B_WORK_DIR/screenshots" \
               UI4B_REPO_DIR="$GITHUB_WORKSPACE" \
               bash -euo pipefail -c '
                 test "$(id -u)" -ne 0
@@ -292,13 +293,14 @@ jobs:
           assert.equal(report.stats.unexpected, 0);
           assert.equal(report.stats.flaky, 0);
           assert.equal(report.errors.length, 0);
-          assert.equal(specs.length, 4, `Expected 4 UI-4B-1 specs, got ${specs.length}`);
+          assert.equal(specs.length, 12, `Expected 12 UI-4B-2 specs, got ${specs.length}`);
           for (const spec of specs) {
             assert.ok(spec.tests.length > 0 && spec.tests.every(test =>
               test.status === 'expected' && test.results.length === 1 && test.results[0].status === 'passed'
             ), spec.title);
           }
-          for (const prefix of ['B01 ', 'B02 ', 'B03 ', 'B09 probe ']) {
+          for (let n = 1; n <= 12; n++) {
+            const prefix = 'B' + String(n).padStart(2, '0') + ' ';
             assert.ok(specs.some(spec => spec.title.startsWith(prefix)), 'Missing required spec: ' + prefix);
           }
           JS
@@ -307,17 +309,34 @@ jobs:
           import { readFileSync } from 'node:fs';
           import path from 'node:path';
           const prep = JSON.parse(readFileSync(path.join(process.env.UI4B_WORK_DIR, 'prep-summary.json'), 'utf8'));
-          console.log('### DSH Web Integration (UI-4B-1)');
+          console.log('### DSH Web Integration (UI-4B-2)');
           console.log('');
-          console.log(`- Stage: UI-4B-1 (feasibility probe)`);
+          console.log(`- Stage: UI-4B-2 (full validation)`);
           console.log(`- Node: ${prep.nodeVersion}`);
           console.log(`- DSH: ${prep.dshVersion} (${prep.dshCliVersion})`);
           console.log(`- pnpm: ${prep.pnpmVersion}`);
+          console.log(`- Plugin uninstall subcommand: ${prep.pluginUninstallCommand}`);
           console.log(`- Product package: ${prep.productPackage.name}@${prep.productPackage.version} (local tarball)`);
           console.log(`- Fixtures: 6 registry packages @ 1.0.0 (A/B/C enabled, D/E/F disabled)`);
           console.log(`- Isolation: loopback-only netns (lo only, empty routes, ENETUNREACH verified, non-root)`);
-          console.log(`- Results: B01, B02, B03, B09 probe passed (4/4)`);
+          console.log(`- Results: B01–B12 passed (12/12)`);
           JS
+      - name: Check UI-4B-2 screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '\nUI-4B-2 Screenshots\n\n' >> "$GITHUB_STEP_SUMMARY"
+          for name in B-S01-settings-scope B-S02-enabled-preview B-S03-list-conflict B-S04-save-confirm B-S05-narrow-viewport; do
+            test -s "$UI4B_WORK_DIR/screenshots/$name.png"
+            printf -- '- %s.png\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Upload UI-4B-2 screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-4b-screenshots
+          path: ${{ env.UI4B_WORK_DIR }}/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload UI-4B failure screenshots
         if: failure() && steps.dsh_web.outcome == 'failure'
         uses: actions/upload-artifact@v4
@@ -381,5 +400,8 @@ jobs:
             test -f "$marker"
             test ! -L "$marker"
             test "$(cat "$marker")" = "$expected_run_token"
+            if [[ -d "$resolved_target/dsh-home/auto-update" && ! -L "$resolved_target/dsh-home/auto-update" ]]; then
+              chmod u+rwx -- "$resolved_target/dsh-home/auto-update" || true
+            fi
             rm -rf -- "$resolved_target"
           fi

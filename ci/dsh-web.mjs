@@ -178,6 +178,101 @@ async function readJsonFile(filePath) {
   return JSON.parse(text);
 }
 
+export function parsePluginUninstallSubcommand(pluginHelpText) {
+  const text = String(pluginHelpText ?? '');
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const match = /^\s+(remove|uninstall)(?:\s|$|<|\[|,)/.exec(line);
+    if (match) return match[1];
+  }
+  const fallback = /\b(remove|uninstall)\b/.exec(text);
+  if (fallback) return fallback[1];
+  throw new Error('dsh plugin --help did not advertise a remove or uninstall subcommand.');
+}
+
+async function applyFixtureEnabledMatrix(profileDir) {
+  const profilePkgPath = path.join(profileDir, 'package.json');
+  const profilePkg = await readJsonFile(profilePkgPath);
+  profilePkg.dsh = profilePkg.dsh && typeof profilePkg.dsh === 'object' ? profilePkg.dsh : {};
+  profilePkg.dsh.profile = profilePkg.dsh.profile && typeof profilePkg.dsh.profile === 'object' ? profilePkg.dsh.profile : {};
+  const currentBundles = Array.isArray(profilePkg.dsh.profile.bundles) ? [...profilePkg.dsh.profile.bundles] : [];
+  const disabledSet = new Set(FIXTURE_PACKAGES.filter((pkg) => !pkg.initialEnabled).map((pkg) => pkg.name));
+  const enabledRequired = [PRODUCT_PKG_NAME, ...FIXTURE_PACKAGES.filter((pkg) => pkg.initialEnabled).map((pkg) => pkg.name)];
+  const nextBundles = currentBundles.filter((name) => !disabledSet.has(name));
+  for (const name of enabledRequired) {
+    if (!nextBundles.includes(name)) nextBundles.push(name);
+  }
+  profilePkg.dsh.profile.bundles = nextBundles;
+  await writeFile(profilePkgPath, `${JSON.stringify(profilePkg, null, 2)}\n`, 'utf8');
+  return profilePkg;
+}
+
+export async function uninstallFixturePlugin({ workDir, packageName, removeCommand = null, registryUrl = null }) {
+  assertHostedCiRunner(workDir);
+  if (!FIXTURE_PACKAGES.some((pkg) => pkg.name === packageName)) {
+    throw new Error(`Refusing uninstall: ${String(packageName)} is not a known CI fixture package.`);
+  }
+  const dshHome = path.join(workDir, 'dsh-home');
+  const profileDir = path.join(dshHome, 'profiles', 'web');
+  const dshBin = path.join(workDir, 'tools', 'node_modules', '.bin', 'dsh');
+  const cmd = removeCommand ?? (await readJsonFile(path.join(workDir, 'prep-summary.json'))).pluginUninstallCommand;
+  if (cmd !== 'remove' && cmd !== 'uninstall') {
+    throw new Error(`Refusing uninstall: unsupported subcommand ${String(cmd)}`);
+  }
+  const env = buildIsolatedEnv({ workDir, registryUrl });
+  await runCommand(dshBin, ['plugin', '--profile', 'web', cmd, packageName], {
+    cwd: workDir,
+    env,
+    timeoutMs: 120000,
+  });
+  const profilePkg = await readJsonFile(path.join(profileDir, 'package.json'));
+  const deps = profilePkg.dependencies || {};
+  const bundles = Array.isArray(profilePkg?.dsh?.profile?.bundles) ? profilePkg.dsh.profile.bundles : [];
+  if (Object.hasOwn(deps, packageName)) {
+    throw new Error(`Fixture ${packageName} still present in profile dependencies after ${cmd}.`);
+  }
+  if (bundles.includes(packageName)) {
+    throw new Error(`Fixture ${packageName} still present in profile bundles after ${cmd}.`);
+  }
+  // Prune unreferenced fixture tarball from isolated pnpm store so reinstall genuinely fetches 1.0.0 from loopback registry.
+  await runCommand('pnpm', ['store', 'prune'], { cwd: profileDir, env, timeoutMs: 60000 }).catch(() => {});
+  return { packageName, command: cmd, dependencies: deps, bundles };
+}
+
+export async function reinstallFixturePlugin({ workDir, packageName, version = '1.0.0', registryUrl }) {
+  assertHostedCiRunner(workDir);
+  if (!FIXTURE_PACKAGES.some((pkg) => pkg.name === packageName)) {
+    throw new Error(`Refusing reinstall: ${String(packageName)} is not a known CI fixture package.`);
+  }
+  if (version !== '1.0.0') {
+    throw new Error(`Refusing reinstall: only version 1.0.0 is allowed, got ${String(version)}.`);
+  }
+  if (!registryUrl || !registryUrl.startsWith('http://127.0.0.1:')) {
+    throw new Error('Refusing reinstall: registryUrl must bind to http://127.0.0.1.');
+  }
+  await writeIsolatedNpmrc({ workDir, registryUrl, scopedOnly: false });
+  const dshHome = path.join(workDir, 'dsh-home');
+  const profileDir = path.join(dshHome, 'profiles', 'web');
+  const dshBin = path.join(workDir, 'tools', 'node_modules', '.bin', 'dsh');
+  const env = buildIsolatedEnv({ workDir, registryUrl });
+  await runCommand(dshBin, ['plugin', '--profile', 'web', 'add', '--save-exact', `${packageName}@${version}`], {
+    cwd: workDir,
+    env,
+    timeoutMs: 180000,
+  });
+  await applyFixtureEnabledMatrix(profileDir);
+  const profilePkg = await readJsonFile(path.join(profileDir, 'package.json'));
+  const spec = profilePkg?.dependencies?.[packageName];
+  if (spec !== '1.0.0') {
+    throw new Error(`Reinstalled fixture ${packageName} must have exact spec "1.0.0", got ${JSON.stringify(spec)}`);
+  }
+  const installedPkg = await readJsonFile(path.join(profileDir, 'node_modules', ...packageName.split('/'), 'package.json'));
+  if (installedPkg.version !== '1.0.0') {
+    throw new Error(`Reinstalled fixture ${packageName} version must be 1.0.0, got ${installedPkg.version}`);
+  }
+  return { packageName, version: installedPkg.version, spec };
+}
+
 export async function prepareDshWeb({ workDir, repoDir }) {
   assertHostedCiRunner(workDir);
   const nodeVersion = assertNodeVersion();
@@ -238,6 +333,7 @@ export async function prepareDshWeb({ workDir, repoDir }) {
   if (!pluginHelp.includes('--profile') && !rootHelp.includes('--profile')) {
     throw new Error('dsh CLI help missing expected --profile flag.');
   }
+  const pluginUninstallCommand = parsePluginUninstallSubcommand(pluginHelp);
 
   // Pack the product from the current checkout and verify contents.
   const repoPkg = await readJsonFile(path.join(repoDir, 'package.json'));
@@ -344,17 +440,7 @@ export async function prepareDshWeb({ workDir, repoDir }) {
     installedFixtureVersions[pkg.name] = installedPkg.version;
   }
 
-  profilePkg.dsh = profilePkg.dsh && typeof profilePkg.dsh === 'object' ? profilePkg.dsh : {};
-  profilePkg.dsh.profile = profilePkg.dsh.profile && typeof profilePkg.dsh.profile === 'object' ? profilePkg.dsh.profile : {};
-  const currentBundles = Array.isArray(profilePkg.dsh.profile.bundles) ? [...profilePkg.dsh.profile.bundles] : [];
-  const disabledSet = new Set(FIXTURE_PACKAGES.filter((pkg) => !pkg.initialEnabled).map((pkg) => pkg.name));
-  const enabledRequired = [PRODUCT_PKG_NAME, ...FIXTURE_PACKAGES.filter((pkg) => pkg.initialEnabled).map((pkg) => pkg.name)];
-  const nextBundles = currentBundles.filter((name) => !disabledSet.has(name));
-  for (const name of enabledRequired) {
-    if (!nextBundles.includes(name)) nextBundles.push(name);
-  }
-  profilePkg.dsh.profile.bundles = nextBundles;
-  await writeFile(profilePkgPath, `${JSON.stringify(profilePkg, null, 2)}\n`, 'utf8');
+  await applyFixtureEnabledMatrix(profileDir);
 
   const summary = {
     nodeVersion,
@@ -362,6 +448,7 @@ export async function prepareDshWeb({ workDir, repoDir }) {
     dshCliVersion: cliVersion,
     dshEngines: dshPkg.engines || null,
     pnpmVersion,
+    pluginUninstallCommand,
     productPackage: {
       name: packedPkg.name,
       version: packedPkg.version,
@@ -650,8 +737,16 @@ export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onS
       const installedVersions = {};
       for (const fixture of FIXTURE_PACKAGES) {
         const modPkgPath = path.join(profileDir, 'node_modules', ...fixture.name.split('/'), 'package.json');
-        const modPkg = await readJsonFile(modPkgPath);
-        installedVersions[fixture.name] = modPkg.version;
+        try {
+          const modPkg = await readJsonFile(modPkgPath);
+          installedVersions[fixture.name] = modPkg.version;
+        } catch (error) {
+          if (error && error.code === 'ENOENT') {
+            installedVersions[fixture.name] = null;
+          } else {
+            throw error;
+          }
+        }
       }
       return {
         bundles,

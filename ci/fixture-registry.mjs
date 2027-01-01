@@ -253,6 +253,7 @@ export async function createFixtureRegistry({
   port = 0,
   phase = 'quiet',
   allowTarball100 = false,
+  allowedTarball100Packages = null,
 } = {}) {
   assertHostedCiRunner(workDir);
   if (host !== '127.0.0.1') {
@@ -261,6 +262,7 @@ export async function createFixtureRegistry({
 
   let currentPhase = phase;
   let currentAllowTarball100 = Boolean(allowTarball100);
+  let currentAllowedTarball100Packages = allowedTarball100Packages ? new Set(allowedTarball100Packages) : null;
   const records = [];
   const pkgByName = new Map();
   const pkgByShortId = new Map();
@@ -349,6 +351,20 @@ export async function createFixtureRegistry({
           sendJson(res, 403, { error: `Downloading fixture ${version} is forbidden in phase ${currentPhase}` }, method);
           return;
         }
+        if (currentAllowedTarball100Packages && !currentAllowedTarball100Packages.has(pkg.name)) {
+          records.push({
+            at,
+            phase: currentPhase,
+            kind: 'tarball-download',
+            method,
+            pathname,
+            packageName: pkg.name,
+            version,
+            violation: 'tarball-1.0.0-unexpected-package',
+          });
+          sendJson(res, 403, { error: `Downloading fixture ${pkg.name}@${version} is forbidden in phase ${currentPhase}` }, method);
+          return;
+        }
         const tgz = tarballs100.get(shortId).tgz;
         records.push({
           at,
@@ -424,6 +440,13 @@ export async function createFixtureRegistry({
       if (typeof options.allowTarball100 === 'boolean') {
         currentAllowTarball100 = options.allowTarball100;
       }
+      if (options.allowedTarball100Packages !== undefined) {
+        currentAllowedTarball100Packages = options.allowedTarball100Packages
+          ? new Set(options.allowedTarball100Packages)
+          : null;
+      } else if (options.allowTarball100 === false) {
+        currentAllowedTarball100Packages = null;
+      }
     },
     getRecords(targetPhase) {
       return filterByPhase(targetPhase).map((item) => ({ ...item }));
@@ -455,6 +478,12 @@ export async function createFixtureRegistry({
     getTarballDownloads(targetPhase) {
       return filterByPhase(targetPhase)
         .filter((item) => item.kind === 'tarball-download')
+        .map((item) => ({ ...item }));
+    },
+    getTarballDownloadsExcept(excludedPhases = []) {
+      const excluded = new Set(excludedPhases);
+      return records
+        .filter((item) => item.kind === 'tarball-download' && !excluded.has(item.phase))
         .map((item) => ({ ...item }));
     },
     getViolations(targetPhase) {
