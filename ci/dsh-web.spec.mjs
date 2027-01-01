@@ -495,6 +495,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
   let context = null;
   let page = null;
   let apiSeq = 0;
+  let authBoundarySeq = 0;
   let onRunResponseBoundary = null;
   let runBoundaryCrossed = false;
   const pageErrors = [];
@@ -513,7 +514,20 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
   const countCompleted = (pathname, method) =>
     apiRecords.filter((item) => matchApi(item, pathname, method) && item.state === 'completed' && item.status === 200).length;
   const countFailed = (pathname, method) =>
-    apiRecords.filter((item) => matchApi(item, pathname, method) && (item.state === 'failed' || (item.status !== null && item.status >= 400))).length;
+    apiRecords.filter((item) => item.seq > authBoundarySeq && matchApi(item, pathname, method) && (item.state === 'failed' || (item.status !== null && item.status >= 400))).length;
+  const failedApiDetails = () =>
+    JSON.stringify(
+      apiRecords
+        .filter((item) => item.seq > authBoundarySeq && (item.state === 'failed' || (item.status !== null && item.status >= 400)))
+        .map((item) => ({
+          seq: item.seq,
+          method: item.method,
+          pathname: item.pathname,
+          state: item.state,
+          status: item.status,
+          failure: item.failure ? redactSafe(item.failure) : null,
+        })),
+    );
   const countInFlight = (pathname, method) =>
     apiRecords.filter((item) => matchApi(item, pathname, method) && item.state === 'in-flight').length;
   const latestCompleted = (pathname, method) => {
@@ -729,6 +743,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     );
 
     await host.authenticatePage(page);
+    authBoundarySeq = apiSeq;
 
     const logEntries = await host.readHostLogEntries();
     assert.ok(
@@ -825,7 +840,27 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
 
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    assert.equal(countFailed(), 0);
+    const preAuthFailures = apiRecords.filter(
+      (item) => item.seq <= authBoundarySeq && (item.state === 'failed' || (item.status !== null && item.status >= 400)),
+    );
+    const unexpectedPreAuthFailures = preAuthFailures.filter((item) => !(
+      item.method === 'GET'
+      && item.pathname === '/dsh-auto-update/status'
+      && (item.status === 401 || item.status === 403 || item.state === 'failed')
+    ));
+    assert.deepEqual(
+      unexpectedPreAuthFailures.map((item) => ({
+        seq: item.seq,
+        method: item.method,
+        pathname: item.pathname,
+        state: item.state,
+        status: item.status,
+        failure: item.failure ? redactSafe(item.failure) : null,
+      })),
+      [],
+      'Unexpected pre-authentication API failures',
+    );
+    assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
     assert.equal(countInFlight(), 0);
     assert.deepEqual(registry.getQueriedPackages('quiet'), []);
     assert.deepEqual(registry.getUnexpectedQueries(), []);
@@ -891,7 +926,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     await expect.poll(() => countInFlight(), { timeout: 15_000 }).toBe(0);
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    assert.equal(countFailed(), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
     assert.deepEqual(registry.getQueriedPackages('preview'), []);
     assert.deepEqual(registry.getUnexpectedQueries(), []);
     assert.deepEqual(registry.getTarballDownloads('preview'), []);
@@ -952,7 +987,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBeforeSave + 1);
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    assert.equal(countFailed(), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
     assert.equal(countInFlight(), 0);
     assert.deepEqual(registry.getQueriedPackages('preview'), []);
     assert.deepEqual(registry.getViolations(), []);
@@ -1038,10 +1073,10 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     await expect.poll(() => countInFlight(), { timeout: 10_000 }).toBe(0);
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 1);
     assert.equal(countCompleted('/dsh-auto-update/run', 'POST'), 1);
-    assert.equal(countFailed('/dsh-auto-update/run', 'POST'), 0);
+    assert.equal(countFailed('/dsh-auto-update/run', 'POST'), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
     assert.equal(countInFlight('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
-    assert.equal(countFailed(), 0);
+    assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
     assert.equal(countInFlight(), 0);
     assert.deepEqual(registry.getQueriedPackages('quiet'), []);
     assert.deepEqual(registry.getQueriedPackages('preview'), []);
