@@ -941,10 +941,17 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       assert.equal(entry.reason, expectedIncluded ? 'allowlist' : 'not-allowlisted');
     }
 
-    await expect(page.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
-    await page.getByRole('button', { name: /查看插件详情/ }).click();
+    const settingsDialog = page.locator(SETTINGS_DIALOG);
+    await expect(settingsDialog.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
+    await settingsDialog.getByRole('button', { name: /查看插件详情/ }).click();
+    await expect(settingsDialog.getByRole('button', { name: /收起插件详情/ })).toBeVisible();
+    await expect(settingsDialog.getByText('参与检查（2）', { exact: true })).toBeVisible();
+    await expect(settingsDialog.getByText('跳过检查（4）', { exact: true })).toBeVisible();
     for (const pkg of FIXTURE_PACKAGES) {
-      await expect(page.getByText(pkg.name, { exact: true }).first()).toBeVisible();
+      const escapedName = pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const statusLabel = pkg.initialEnabled ? '已启用' : '已停用';
+      const entryPattern = new RegExp(`^${escapedName}(?:\\s*v1\\.0\\.0\\s*·\\s*${statusLabel})?$`);
+      await expect(settingsDialog.getByText(entryPattern).first()).toBeVisible();
     }
 
     await waitForNoInFlight(15_000, 'B03 preview API requests did not settle');
