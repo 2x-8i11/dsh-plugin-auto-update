@@ -735,13 +735,6 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
     }
     return null;
   };
-  const latestIssued = (pathname, method) => {
-    for (let i = apiRecords.length - 1; i >= 0; i -= 1) {
-      const item = apiRecords[i];
-      if (matchApi(item, pathname, method)) return item;
-    }
-    return null;
-  };
   const finalizeRecordIfReady = (record) => {
     if (record.state !== 'failed' && record.finished && record.bodyParsed) {
       record.state = 'completed';
@@ -1860,10 +1853,10 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
       const expectedExcluded = 6 - expectedEligible;
 
       if (round.emptyAllowlist) {
-        await expect(dlg.getByText(`当前更新范围（allowlist）内没有需要检查的插件（已跳过 ${expectedExcluded} 个）`)).toBeVisible();
+        await expect(dlg.getByText(`当前更新范围（allowlist）内没有需要检查的插件（已跳过 ${expectedExcluded} 个）`, { exact: true })).toBeVisible();
         await expect(dlg.getByText('出错了', { exact: true })).toHaveCount(0);
       } else {
-        await expect(dlg.getByText(`检查 ${expectedEligible} 个，发现 ${expectedEligible} 个可更新（只检查，不安装）`)).toBeVisible();
+        await expect(dlg.getByText(`检查 ${expectedEligible} 个，发现 ${expectedEligible} 个可更新（只检查，不安装）`, { exact: true })).toBeVisible();
       }
 
       await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeRun + 1);
@@ -1975,7 +1968,7 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
     assert.ok(cfgRec.seq < runRec.seq, 'Expected POST /config to be issued before POST /run');
     assert.equal(countIssued('/dsh-auto-update/config', 'POST'), cfgBefore + 1);
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), runBefore + 1);
-    await expect(dlg.getByText('已保存；检查 4 个，发现 4 个可更新（只检查，不安装）')).toBeVisible();
+    await expect(dlg.getByText('已保存；检查 4 个，发现 4 个可更新（只检查，不安装）', { exact: true })).toBeVisible();
     await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBefore + 1);
     await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBefore + 1);
     await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBefore + 1);
@@ -2042,9 +2035,13 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
 
     // Reload browser page.
     const statusBeforeReload = countCompleted('/dsh-auto-update/status', 'GET');
+    const logBeforeReload = countCompleted('/dsh-auto-update/log', 'GET');
+    const previewBeforeReload = countCompleted('/dsh-auto-update/scope/preview', 'POST');
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await openPluginSettingsPage(page, { pageErrors, consoleErrors, clientScripts, redact: redactSafe });
     await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeReload + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBeforeReload + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeReload + 1);
     await waitForNoInFlight(15_000, 'B11 reload did not settle');
     await expect(scopeModeSelect()).toHaveValue('blocklist');
     await expect(dlg.getByText(/4 个参与检查 · 2 个跳过/)).toBeVisible();
@@ -2133,6 +2130,28 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
           await waitTwoFrames();
           const switchedDark = await readBgColors();
           themeSwitched = switchedLight.dialogBg !== switchedDark.dialogBg || switchedLight.bodyBg !== switchedDark.bodyBg;
+        } else {
+          const selects = dlg.locator('select');
+          const selectCount = await selects.count().catch(() => 0);
+          for (let i = 0; i < selectCount; i += 1) {
+            const sel = selects.nth(i);
+            if (!(await sel.isVisible().catch(() => false))) continue;
+            const opts = await sel.locator('option').evaluateAll((nodes) =>
+              nodes.map((node) => ({ value: node.value, label: (node.textContent || '').trim() })),
+            );
+            const lightOpt = opts.find((o) => /浅色|Light/i.test(o.label));
+            const darkOpt = opts.find((o) => /深色|Dark/i.test(o.label));
+            if (lightOpt && darkOpt) {
+              await sel.selectOption(lightOpt.value);
+              await waitTwoFrames();
+              const switchedLight = await readBgColors();
+              await sel.selectOption(darkOpt.value);
+              await waitTwoFrames();
+              const switchedDark = await readBgColors();
+              themeSwitched = switchedLight.dialogBg !== switchedDark.dialogBg || switchedLight.bodyBg !== switchedDark.bodyBg;
+              break;
+            }
+          }
         }
         const pluginBtn = await waitForVisibleIn(dlg, 'button', RE_PLUGIN_ENTRY, 10_000);
         if (pluginBtn) await pluginBtn.click();
@@ -2141,7 +2160,10 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
     }
     await page.emulateMedia({ colorScheme: 'dark' });
     await waitTwoFrames();
-    assert.ok(themeSwitched, '[BLOCKED:theme-switch] Neither emulateMedia nor real DSH theme toggle changed computed background color.');
+    assert.ok(
+      themeSwitched,
+      `[BLOCKED:theme-switch] Neither emulateMedia nor real DSH theme toggle changed computed background color (dark=${JSON.stringify(darkColors)}, light=${JSON.stringify(lightColors)}).`,
+    );
 
     // 2. Narrow viewport (480x720): no abnormal horizontal overflow, reachable actions, scrollable modal list.
     await page.setViewportSize({ width: 480, height: 720 });
@@ -2185,16 +2207,21 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
 
     // 3. Modals: backdrop keeps open, bidirectional Tab/Shift+Tab loop, close & Escape focus restoration.
     const verifyModalFocus = async ({ kind, trigger, getModal, initialFocus, expectedConflictSkip }) => {
+      await trigger.scrollIntoViewIfNeeded();
       await trigger.focus();
       await page.keyboard.press('Enter');
       const modal = getModal();
       await expect(modal).toBeVisible();
       await expect(initialFocus(modal)).toBeFocused();
 
-      // Click backdrop outside the modal bounding box.
+      // Click backdrop strictly inside the modal's own backdrop element and outside the modal card.
+      const backdropBox = await modal.locator('..').boundingBox();
       const box = await modal.boundingBox();
-      assert.ok(box && box.x > 10 && box.y > 10, `Expected backdrop space around ${kind} modal`);
-      await page.mouse.click(2, 2);
+      assert.ok(backdropBox && box, `Expected backdrop and card bounds for ${kind} modal`);
+      const clickX = backdropBox.x + 4;
+      const clickY = backdropBox.y + 4;
+      assert.ok(clickX < box.x || clickY < box.y, `Expected clickable backdrop corner outside ${kind} modal card`);
+      await page.mouse.click(clickX, clickY);
       await expect(modal).toBeVisible();
       await page.keyboard.press('Shift+Tab');
       const insideAfterBackdrop = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]:not([data-shortcut-modal="settings"])')));
@@ -2279,6 +2306,7 @@ test.describe.serial('UI-4B-2 real DSH Web full validation', () => {
     } finally {
       await context.setOffline(false);
     }
+    await waitForNoInFlight(10_000, 'B12 offline preview failure did not settle');
     const usedOfflineFailure = expectedFailureRule.used;
     expectedFailureRule = null;
     assert.equal(usedOfflineFailure, 1, 'Expected exactly 1 real offline failure for POST /scope/preview');
