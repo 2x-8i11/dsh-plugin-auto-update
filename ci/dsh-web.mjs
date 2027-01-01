@@ -553,22 +553,29 @@ export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onS
       if (exitInfo !== null) {
         throw new Error(`dsh web exited prematurely (${JSON.stringify(exitInfo)}):\n${getRedactedDiagnostics()}`);
       }
-      try {
-        const res = await fetch(`${origin}/`, {
-          redirect: 'manual',
-          signal: AbortSignal.timeout(2000),
-        });
-        if (res.status > 0) {
-          serverReady = true;
-          break;
+      if (!serverReady) {
+        try {
+          const res = await fetch(`${origin}/`, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(2000),
+          });
+          if (res.status > 0) {
+            serverReady = true;
+          }
+        } catch {
+          /* keep polling until timeout */
         }
-      } catch {
-        /* keep polling until timeout */
       }
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (serverReady && launchUrl) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, serverReady ? 200 : 400));
     }
-    if (!serverReady) {
-      throw new Error(`dsh web did not become ready at ${origin} within ${timeoutMs}ms:\n${getRedactedDiagnostics()}`);
+    if (!serverReady || !launchUrl) {
+      throw new Error(
+        `dsh web did not become ready with launch URL at ${origin} within ${timeoutMs}ms ` +
+        `(serverReady=${serverReady}, hasLaunchUrl=${Boolean(launchUrl)}):\n${getRedactedDiagnostics()}`,
+      );
     }
   } catch (error) {
     await stop();
@@ -587,37 +594,48 @@ export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onS
     redact,
     getRedactedDiagnostics,
     async authenticatePage(page) {
+      const usedLaunchUrl = Boolean(launchUrl);
       const targetUrl = launchUrl || `${origin}/`;
       try {
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       } catch (error) {
         const safeMsg = redact(error instanceof Error ? error.message : String(error));
         throw new Error(
-          `[phase=auth-navigation] Failed to open DSH Web launch URL: ${safeMsg}\n` +
+          `[phase=auth-navigation] Failed to open DSH Web launch URL (usedLaunchUrl=${usedLaunchUrl}): ${safeMsg}\n` +
           `Diagnostics:\n${getRedactedDiagnostics()}`,
         );
       }
       await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-      let statusCode;
-      try {
-        statusCode = await page.evaluate(async () => {
-          const res = await fetch('/dsh-auto-update/status', {
-            credentials: 'same-origin',
-            cache: 'no-store',
-            signal: AbortSignal.timeout(10000),
+      const authDeadline = Date.now() + 15000;
+      let statusCode = null;
+      let attempts = 0;
+      while (true) {
+        attempts += 1;
+        try {
+          statusCode = await page.evaluate(async () => {
+            const res = await fetch('/dsh-auto-update/status', {
+              credentials: 'same-origin',
+              cache: 'no-store',
+              signal: AbortSignal.timeout(10000),
+            });
+            return res.status;
           });
-          return res.status;
-        });
-      } catch (error) {
-        const safeMsg = redact(error instanceof Error ? error.message : String(error));
-        throw new Error(
-          `[phase=auth-status-check] Failed to query /dsh-auto-update/status after login: ${safeMsg}\n` +
-          `Diagnostics:\n${getRedactedDiagnostics()}`,
-        );
+        } catch (error) {
+          const safeMsg = redact(error instanceof Error ? error.message : String(error));
+          throw new Error(
+            `[phase=auth-status-check] Failed to query /dsh-auto-update/status after login ` +
+            `(usedLaunchUrl=${usedLaunchUrl}, attempts=${attempts}): ${safeMsg}\n` +
+            `Diagnostics:\n${getRedactedDiagnostics()}`,
+          );
+        }
+        if (statusCode === 200) break;
+        if ((statusCode !== 401 && statusCode !== 403) || Date.now() >= authDeadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
       }
       if (statusCode !== 200) {
         throw new Error(
-          `[phase=auth-status-check] Normal DSH Web authentication bootstrap did not authorize /dsh-auto-update/status (HTTP ${statusCode}).\n` +
+          `[phase=auth-status-check] Normal DSH Web authentication bootstrap did not authorize /dsh-auto-update/status ` +
+          `(HTTP ${statusCode}, usedLaunchUrl=${usedLaunchUrl}, attempts=${attempts}).\n` +
           `Diagnostics:\n${getRedactedDiagnostics()}`,
         );
       }
