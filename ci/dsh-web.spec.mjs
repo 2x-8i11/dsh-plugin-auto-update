@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import {
   FIXTURE_PACKAGES,
   INITIAL_ALLOWLIST_CONFIG,
@@ -26,21 +27,433 @@ test.use({
 
 const CARD_TITLES = ['检查时机', '更新范围', '行为', '操作', '更新日志'];
 
-async function openPluginSettingsPage(page) {
-  const sectionBtn = page.getByRole('button', { name: /插件自动更新/ }).first();
-  if (!(await sectionBtn.isVisible().catch(() => false))) {
-    const settingsBtn = page.getByRole('button', { name: /设置|Settings/i }).first();
-    if (await settingsBtn.isVisible().catch(() => false)) {
-      await settingsBtn.click();
-    } else {
-      await page.keyboard.press('Control+,');
-    }
-    await expect(sectionBtn).toBeVisible({ timeout: 15000 });
+const NAV_PHASE = Object.freeze({
+  HOST_NOT_READY: 'host-not-ready',
+  SETTINGS_NOT_OPENED: 'settings-not-opened',
+  PLUGIN_ENTRY_MISSING: 'plugin-entry-missing',
+  PANEL_NOT_MOUNTED: 'panel-not-mounted',
+});
+
+const ONBOARDING_DIALOGS = '[role="dialog"]:not([data-shortcut-modal="settings"])';
+const SETTINGS_DIALOG = '[role="dialog"][data-shortcut-modal="settings"]';
+
+const RE_SETTINGS = /^(设置|Settings)$/i;
+const RE_ACCOUNT_MENU = /^(账号菜单|Account menu)$/i;
+const RE_CONTINUE = /^(继续|Continue)$/i;
+const RE_CLOSE = /^(关闭|Close)$/i;
+const RE_CONFIG_LATER = /^(稍后配置|Configure later)$/i;
+const RE_PLUGIN_ENTRY = /^(插件自动更新|Plugin auto update)$/i;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function withTimeout(promise, timeoutMs, label) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(label)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function firstVisible(locator) {
+  const count = await locator.count().catch(() => 0);
+  for (let i = 0; i < count; i += 1) {
+    const item = locator.nth(i);
+    if (await item.isVisible().catch(() => false)) return item;
   }
-  await sectionBtn.click();
-  await expect(page.getByText('检查时机', { exact: true })).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText('更新范围', { exact: true })).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText('更新范围预览', { exact: true })).toBeVisible({ timeout: 15000 });
+  return null;
+}
+
+async function waitForCondition(check, timeoutMs, intervalMs = 200) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  for (;;) {
+    let result = null;
+    try {
+      result = await check();
+    } catch {
+      result = null;
+    }
+    if (result) return result;
+    if (Date.now() >= deadline) return null;
+    await sleep(intervalMs);
+  }
+}
+
+async function waitForVisible(locator, timeoutMs) {
+  return waitForCondition(() => firstVisible(locator), timeoutMs, 200);
+}
+
+async function waitForVisibleIn(container, role, name, timeoutMs) {
+  return waitForCondition(
+    () => firstVisible(container.getByRole(role, { name })),
+    timeoutMs,
+    200,
+  );
+}
+
+async function waitForVisibleMenuItem(page, name, timeoutMs) {
+  return waitForCondition(async () => {
+    const menus = page.getByRole('menu');
+    const menuCount = await menus.count().catch(() => 0);
+    for (let i = 0; i < menuCount; i += 1) {
+      const menu = menus.nth(i);
+      if (!(await menu.isVisible().catch(() => false))) continue;
+      const item = await firstVisible(menu.getByRole('menuitem', { name }));
+      if (item) return item;
+    }
+    return null;
+  }, timeoutMs, 200);
+}
+
+async function findVisibleOnboardingAction(page) {
+  const dialogs = page.locator(ONBOARDING_DIALOGS);
+  const count = await dialogs.count().catch(() => 0);
+  let dialog = null;
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const candidate = dialogs.nth(i);
+    if (await candidate.isVisible().catch(() => false)) {
+      dialog = candidate;
+      break;
+    }
+  }
+  if (!dialog) return null;
+  const candidates = [
+    ['button', RE_CONTINUE],
+    ['button', RE_CLOSE],
+    ['button', RE_CONFIG_LATER],
+    ['menuitem', RE_CONFIG_LATER],
+  ];
+  for (const [role, name] of candidates) {
+    const matches = dialog.getByRole(role, { name });
+    const matchCount = await matches.count().catch(() => 0);
+    for (let i = 0; i < matchCount; i += 1) {
+      const item = matches.nth(i);
+      if ((await item.isVisible().catch(() => false)) && (await item.isEnabled().catch(() => false))) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+async function readRootInert(page) {
+  return page.evaluate(() => {
+    const root = document.getElementById('root');
+    return root ? root.inert === true : null;
+  });
+}
+
+function sanitizeDiagnosticText(value, redact, maxLength = 500) {
+  let text;
+  try {
+    text = redact(value instanceof Error ? value.message : String(value ?? ''));
+  } catch {
+    text = '[unredactable]';
+  }
+  return String(text)
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '[url-omitted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+async function collectNavigationDomSnapshot(page) {
+  return page.evaluate(() => {
+    const isVisible = (el) => {
+      if (!el || !(el instanceof Element)) return false;
+      const style = window.getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.display === 'none') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const settingsDialogs = Array.from(document.querySelectorAll('[role="dialog"][data-shortcut-modal="settings"]'));
+    const settings = settingsDialogs.find(isVisible) || null;
+    const onboardingVisible = Array.from(document.querySelectorAll('[role="dialog"]')).some(
+      (el) => el.getAttribute('data-shortcut-modal') !== 'settings' && isVisible(el),
+    );
+    const root = document.getElementById('root');
+    const navItems = [];
+    if (settings) {
+      const navRoots = Array.from(settings.querySelectorAll('nav, [role="navigation"]'));
+      const scopes = navRoots.length > 0 ? navRoots : [settings];
+      const selector = 'button, a[href], [role="button"], [role="menuitem"], [role="tab"], [role="link"], [role="option"]';
+      const seen = new Set();
+      outer: for (const scope of scopes) {
+        for (const el of scope.querySelectorAll(selector)) {
+          if (seen.has(el) || !isVisible(el)) continue;
+          seen.add(el);
+          const roleAttr = el.getAttribute('role');
+          const role = roleAttr
+            || (el.tagName === 'BUTTON' ? 'button' : el.tagName === 'A' ? 'link' : el.tagName.toLowerCase());
+          const rawName = el.getAttribute('aria-label')
+            || el.innerText
+            || el.textContent
+            || el.getAttribute('title')
+            || '';
+          navItems.push({ role, name: String(rawName).replace(/\s+/g, ' ').trim().slice(0, 80) });
+          if (navItems.length >= 40) break outer;
+        }
+      }
+    }
+    return {
+      lang: document.documentElement.lang || null,
+      settingsDialogVisible: Boolean(settings),
+      onboardingDialogVisible: onboardingVisible,
+      rootInert: root ? root.inert === true : null,
+      visibleSettingsNavItems: navItems,
+    };
+  });
+}
+
+function isSafeScreenshotPageUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return { safe: false, reason: 'unparseable-page-url' };
+  }
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
+    return { safe: false, reason: 'unexpected-origin' };
+  }
+  if (/(token|code|auth|secret)/i.test(rawUrl)) {
+    return { safe: false, reason: 'sensitive-url-content' };
+  }
+  return { safe: true, reason: null };
+}
+
+async function captureSafeFailureScreenshot(page, phase, workDir, redact) {
+  try {
+    assertHostedCiRunner(workDir);
+  } catch {
+    return { status: 'skipped', reason: 'hosted-runner-check-failed' };
+  }
+  const urlCheck = isSafeScreenshotPageUrl(page.url());
+  if (!urlCheck.safe) {
+    return { status: 'skipped', reason: urlCheck.reason };
+  }
+  try {
+    let target = await firstVisible(page.locator(SETTINGS_DIALOG));
+    if (!target) {
+      target = await firstVisible(page.locator(ONBOARDING_DIALOGS));
+    }
+    if (!target) {
+      return { status: 'skipped', reason: 'no-safe-dialog-region' };
+    }
+    const failuresDir = path.join(workDir, 'failures');
+    await mkdir(failuresDir, { recursive: true });
+    const fileName = `navigation-failure-${phase}.png`;
+    const png = await target.screenshot({ type: 'png', timeout: 5000, animations: 'disabled' });
+    await writeFile(path.join(failuresDir, fileName), png);
+    return { status: 'saved', file: fileName };
+  } catch (err) {
+    return { status: 'skipped', reason: 'capture-failed', detail: sanitizeDiagnosticText(err, redact, 160) };
+  }
+}
+
+async function collectNavigationDiagnostics({ page, phase, step, error, pageErrors, consoleErrors, clientScripts, redact }) {
+  const diagnostic = {
+    phase,
+    step,
+    lang: null,
+    settingsDialogVisible: false,
+    onboardingDialogVisible: false,
+    rootInert: null,
+    visibleSettingsNavItems: [],
+    clientScriptResources: [],
+    pageErrors: [],
+    consoleErrors: [],
+    screenshot: { status: 'skipped', reason: 'not-attempted' },
+  };
+
+  try {
+    const dom = await collectNavigationDomSnapshot(page);
+    diagnostic.lang = typeof dom.lang === 'string' ? dom.lang.slice(0, 32) : null;
+    diagnostic.settingsDialogVisible = Boolean(dom.settingsDialogVisible);
+    diagnostic.onboardingDialogVisible = Boolean(dom.onboardingDialogVisible);
+    diagnostic.rootInert = typeof dom.rootInert === 'boolean' ? dom.rootInert : null;
+    diagnostic.visibleSettingsNavItems = (dom.visibleSettingsNavItems || []).slice(0, 40).map((item) => ({
+      role: String(item.role ?? '').slice(0, 24),
+      name: sanitizeDiagnosticText(item.name, redact, 80),
+    }));
+  } catch (err) {
+    diagnostic.domSnapshotError = sanitizeDiagnosticText(err, redact, 160);
+  }
+
+  try {
+    const resources = clientScripts.slice(-200);
+    await Promise.allSettled(resources.map(async (record) => {
+      if (record.responseBodySize !== null || record.state === 'failed') return;
+      try {
+        const sizes = await withTimeout(record.request.sizes(), 1500, 'sizes-timeout');
+        record.responseBodySize = sizes.responseBodySize;
+      } catch {
+        /* size unavailable; leave null */
+      }
+    }));
+    const ordered = [
+      ...resources.filter((record) => record.productHint),
+      ...resources.filter((record) => !record.productHint),
+    ].slice(0, 16);
+    diagnostic.clientScriptResources = ordered.map((record) => ({
+      pathname: sanitizeDiagnosticText(record.pathname, redact, 200),
+      resourceType: String(record.resourceType || '').slice(0, 24),
+      productHint: Boolean(record.productHint),
+      status: typeof record.status === 'number' ? record.status : null,
+      state: String(record.state || ''),
+      responseBodySize: Number.isFinite(record.responseBodySize) ? record.responseBodySize : null,
+      durationMs: Math.max(0, (record.finishedAt ?? record.responseAt ?? Date.now()) - record.startedAt),
+      ...(record.failure ? { failure: sanitizeDiagnosticText(record.failure, redact, 120) } : {}),
+    }));
+  } catch (err) {
+    diagnostic.resourceError = sanitizeDiagnosticText(err, redact, 120);
+  }
+
+  diagnostic.pageErrors = pageErrors.slice(-10).map((item) => sanitizeDiagnosticText(item, redact, 400));
+  diagnostic.consoleErrors = consoleErrors.slice(-10).map((item) => sanitizeDiagnosticText(item, redact, 400));
+  diagnostic.screenshot = await captureSafeFailureScreenshot(page, phase, process.env.UI4B_WORK_DIR, redact);
+  diagnostic.error = sanitizeDiagnosticText(error, redact, 800);
+  return diagnostic;
+}
+
+async function openPluginSettingsPage(page, {
+  pageErrors = [],
+  consoleErrors = [],
+  clientScripts = [],
+  redact = redactSecrets,
+} = {}) {
+  const deadline = Date.now() + 60_000;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const bounded = (ms) => Math.min(ms, remaining());
+  const clickTimeout = () => Math.max(1, Math.min(5000, remaining()));
+  const onboardingDialogs = page.locator(ONBOARDING_DIALOGS);
+  const fallbackTrigger = page
+    .getByRole('button', { name: RE_SETTINGS })
+    .and(page.locator('button[aria-haspopup="dialog"]'));
+  const accountMenuTrigger = page
+    .getByRole('button', { name: RE_ACCOUNT_MENU })
+    .and(page.locator('button[aria-haspopup="menu"]'));
+  let phase = NAV_PHASE.HOST_NOT_READY;
+  let step = 'host-ui-ready';
+
+  try {
+    // a. Wait for a real host UI surface: onboarding dialog, fallback settings trigger, or account menu trigger.
+    const ready = await waitForCondition(async () => {
+      if (await firstVisible(onboardingDialogs)) return 'onboarding-dialog';
+      if (await firstVisible(fallbackTrigger)) return 'fallback-settings-trigger';
+      if (await firstVisible(accountMenuTrigger)) return 'account-menu-trigger';
+      return null;
+    }, bounded(15_000), 200);
+    if (!ready) {
+      throw new Error('Host UI not ready: no onboarding dialog or settings trigger became visible.');
+    }
+
+    // b. Complete onboarding with real clicks only; proceed once dialogs are gone and #root is no longer inert.
+    step = 'onboarding';
+    let onboardingActions = 0;
+    let quietSince = null;
+    let onboardingComplete = false;
+    while (remaining() > 0) {
+      const dialog = await firstVisible(onboardingDialogs);
+      if (!dialog) {
+        const inert = await readRootInert(page).catch(() => null);
+        if (inert === false) {
+          if (quietSince === null) quietSince = Date.now();
+          if (Date.now() - quietSince >= 750) {
+            onboardingComplete = true;
+            break;
+          }
+        } else {
+          quietSince = null;
+        }
+        await sleep(150);
+        continue;
+      }
+      quietSince = null;
+      const action = await findVisibleOnboardingAction(page);
+      if (!action) {
+        await sleep(200);
+        continue;
+      }
+      onboardingActions += 1;
+      if (onboardingActions > 8) {
+        throw new Error('Onboarding required more than 8 safe actions.');
+      }
+      await action.click({ timeout: clickTimeout() });
+      await action.waitFor({ state: 'hidden', timeout: Math.max(1, Math.min(5000, remaining())) }).catch(() => {});
+      await sleep(150);
+    }
+    if (!onboardingComplete) {
+      throw new Error('Onboarding dialog did not disappear or #root remained inert.');
+    }
+    if (remaining() <= 0) throw new Error('Navigation budget exhausted before opening settings.');
+
+    // c. Open settings from the account menu, or from the fallback settings trigger when it is the real entry.
+    phase = NAV_PHASE.SETTINGS_NOT_OPENED;
+    step = 'settings-trigger';
+    const triggerKind = await waitForCondition(async () => {
+      if (await firstVisible(fallbackTrigger)) return 'fallback';
+      if (await firstVisible(accountMenuTrigger)) return 'account-menu';
+      return null;
+    }, bounded(10_000), 200);
+    if (!triggerKind) {
+      throw new Error('No settings trigger (fallback or account menu) is visible.');
+    }
+
+    if (triggerKind === 'fallback') {
+      step = 'fallback-settings-trigger';
+      const fallback = await firstVisible(fallbackTrigger);
+      if (!fallback) throw new Error('Fallback settings trigger disappeared before click.');
+      await fallback.click({ timeout: clickTimeout() });
+    } else {
+      step = 'account-menu-trigger';
+      const accountMenu = await firstVisible(accountMenuTrigger);
+      if (!accountMenu) throw new Error('Account menu trigger disappeared before click.');
+      await accountMenu.click({ timeout: clickTimeout() });
+      step = 'settings-menu-item';
+      const settingsMenuItem = await waitForVisibleMenuItem(page, RE_SETTINGS, bounded(5000));
+      if (!settingsMenuItem) throw new Error('Account menu did not show a visible Settings menu item.');
+      await settingsMenuItem.click({ timeout: clickTimeout() });
+    }
+
+    step = 'settings-dialog-visible';
+    const settingsDialog = await waitForVisible(page.locator(SETTINGS_DIALOG), bounded(15_000));
+    if (!settingsDialog) {
+      throw new Error('Settings dialog [role="dialog"][data-shortcut-modal="settings"] did not become visible.');
+    }
+
+    // d. Locate the product section button inside the confirmed settings dialog.
+    phase = NAV_PHASE.PLUGIN_ENTRY_MISSING;
+    step = 'plugin-nav-item';
+    const pluginEntry = await waitForVisibleIn(settingsDialog, 'button', RE_PLUGIN_ENTRY, bounded(15_000));
+    if (!pluginEntry) {
+      throw new Error('Plugin auto update navigation entry is missing inside the visible settings dialog.');
+    }
+    phase = NAV_PHASE.PANEL_NOT_MOUNTED;
+    await pluginEntry.click({ timeout: clickTimeout() });
+
+    // e. Wait for the Chinese product cards to mount, preserving the previous assertions and timeout scale.
+    step = 'chinese-card-mount';
+    for (const title of ['检查时机', '更新范围', '更新范围预览']) {
+      const timeout = Math.min(15_000, remaining());
+      if (timeout <= 0) throw new Error('Navigation deadline exceeded before the plugin panel mounted.');
+      await expect(page.getByText(title, { exact: true })).toBeVisible({ timeout });
+    }
+  } catch (error) {
+    let diagnostic;
+    try {
+      diagnostic = await collectNavigationDiagnostics({
+        page, phase, step, error, pageErrors, consoleErrors, clientScripts, redact,
+      });
+    } catch (collectError) {
+      diagnostic = {
+        phase,
+        step,
+        error: sanitizeDiagnosticText(error, redact, 800),
+        diagnosticsError: sanitizeDiagnosticText(collectError, redact, 200),
+        screenshot: { status: 'skipped', reason: 'diagnostic-collection-failed' },
+      };
+    }
+    throw new Error(`[phase=${phase}] UI-4B settings navigation failed (${step}): ${JSON.stringify(diagnostic)}`);
+  }
 }
 
 test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
@@ -56,6 +469,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
   const consoleErrors = [];
   const apiRecords = [];
   const apiByRequest = new Map();
+  const clientScripts = [];
   const state = { b01: false, b02: false, b03: false };
 
   const redactSafe = (value) =>
@@ -201,6 +615,59 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
         record.state = 'failed';
         record.failure = redactSafe(request.failure()?.errorText || 'requestfailed');
       });
+      // Bounded, pathname-only tracking of same-origin script resources for navigation diagnostics.
+      page.on('request', (request) => {
+        try {
+          const url = new URL(request.url());
+          if (url.origin !== host.origin) return;
+          let decoded = url.pathname + url.search;
+          try {
+            decoded = decodeURIComponent(decoded);
+          } catch {
+            /* keep encoded form for matching only */
+          }
+          const productHint = /dsh-plugin-auto-update/i.test(decoded);
+          if (request.resourceType() !== 'script' && !productHint) return;
+          clientScripts.push({
+            pathname: url.pathname,
+            resourceType: request.resourceType(),
+            productHint,
+            state: 'in-flight',
+            status: null,
+            startedAt: Date.now(),
+            responseAt: null,
+            finishedAt: null,
+            responseBodySize: null,
+            failure: null,
+            request,
+          });
+          if (clientScripts.length > 200) clientScripts.shift();
+        } catch {
+          /* ignore malformed resource URL */
+        }
+      });
+      page.on('response', (response) => {
+        const record = clientScripts.find((item) => item.request === response.request());
+        if (!record) return;
+        record.status = response.status();
+        record.responseAt = Date.now();
+      });
+      page.on('requestfinished', (request) => {
+        const record = clientScripts.find((item) => item.request === request);
+        if (!record) return;
+        record.finishedAt = Date.now();
+        record.state = 'finished';
+        request.sizes().then((sizes) => {
+          record.responseBodySize = sizes.responseBodySize;
+        }).catch(() => {});
+      });
+      page.on('requestfailed', (request) => {
+        const record = clientScripts.find((item) => item.request === request);
+        if (!record) return;
+        record.finishedAt = Date.now();
+        record.state = 'failed';
+        record.failure = redactSafe(request.failure()?.errorText || 'requestfailed');
+      });
     } catch (err) {
       const safeMsg = redactSafe(err instanceof Error ? err.message : String(err));
       await cleanup();
@@ -251,7 +718,12 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       'Unexpected background run/fix/update entry during B01.',
     );
 
-    await openPluginSettingsPage(page);
+    await openPluginSettingsPage(page, {
+      pageErrors,
+      consoleErrors,
+      clientScripts,
+      redact: redactSafe,
+    });
     assert.deepEqual(pageErrors, []);
     state.b01 = true;
   });

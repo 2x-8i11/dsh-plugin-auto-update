@@ -318,6 +318,14 @@ jobs:
           console.log(`- Isolation: loopback-only netns (lo only, empty routes, ENETUNREACH verified, non-root)`);
           console.log(`- Results: B01, B02, B03, B09 probe passed (4/4)`);
           JS
+      - name: Upload UI-4B failure screenshots
+        if: failure() && steps.dsh_web.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-4b-failure-screenshots
+          path: ${{ env.UI4B_WORK_DIR }}/failures/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Cleanup isolated network namespace and temp directory
         if: always()
         shell: bash
