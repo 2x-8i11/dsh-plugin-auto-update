@@ -971,14 +971,15 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.ok(state.b01 && state.b02 && state.b03, 'B01-B03 must pass before B09 probe.');
 
     const cfgBeforeSave = countIssued('/dsh-auto-update/config', 'POST');
-    const statusBeforeSave = countIssued('/dsh-auto-update/status', 'GET');
-    const previewBeforeSave = countIssued('/dsh-auto-update/scope/preview', 'POST');
+    const cfgCompletedBeforeSave = countCompleted('/dsh-auto-update/config', 'POST');
+    const statusBeforeSave = countCompleted('/dsh-auto-update/status', 'GET');
+    const previewBeforeSave = countCompleted('/dsh-auto-update/scope/preview', 'POST');
 
     const saveBtn = page.getByRole('button', { name: '保存', exact: true });
     const runBtn = page.getByRole('button', { name: '立即检查', exact: true });
     await saveBtn.click();
 
-    await expect.poll(() => countCompleted('/dsh-auto-update/config', 'POST'), { timeout: 15_000 }).toBe(cfgBeforeSave + 1);
+    await expect.poll(() => countCompleted('/dsh-auto-update/config', 'POST'), { timeout: 15_000 }).toBe(cfgCompletedBeforeSave + 1);
     const saveRecord = latestCompleted('/dsh-auto-update/config', 'POST');
     assert.ok(saveRecord && saveRecord.status === 200 && saveRecord.json?.ok === true, 'Expected save HTTP 200 ok=true');
 
@@ -1030,9 +1031,9 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       runBoundaryCrossed = true;
       registry.setPhase('post-check', { allowTarball100: false });
     };
-    const statusBeforeRun = countIssued('/dsh-auto-update/status', 'GET');
-    const logBeforeRun = countIssued('/dsh-auto-update/log', 'GET');
-    const previewBeforeRun = countIssued('/dsh-auto-update/scope/preview', 'POST');
+    const statusBeforeRun = countCompleted('/dsh-auto-update/status', 'GET');
+    const logBeforeRun = countCompleted('/dsh-auto-update/log', 'GET');
+    const previewBeforeRun = countCompleted('/dsh-auto-update/scope/preview', 'POST');
 
     await runBtn.click();
     await expect.poll(() => countCompleted('/dsh-auto-update/run', 'POST'), { timeout: 60_000 }).toBe(1);
