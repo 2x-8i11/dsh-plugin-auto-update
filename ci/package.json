@@ -1,0 +1,14 @@
+{
+  "name": "selective-update-browser-validation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test browser.spec.mjs --workers=1 --retries=0 --forbid-only"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "esbuild": "0.27.3",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  }
+}

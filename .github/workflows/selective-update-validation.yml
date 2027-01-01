@@ -1,0 +1,160 @@
+name: Selective Update Validation
+
+on:
+  push:
+    branches: [ci/selective-update-validation]
+
+concurrency:
+  group: selective-update-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend Regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check product baseline and allowed paths
+        shell: bash
+        run: |
+          baseline=34a343073770350cb058d6c1443a0918fc605fdc
+          printf '### Backend Regression\n\n- Product baseline: %s\n- CI commit: %s\n- Node: %s\n' \
+            "$baseline" "$GITHUB_SHA" "$(node --version)" >> "$GITHUB_STEP_SUMMARY"
+          git merge-base --is-ancestor "$baseline" "$GITHUB_SHA"
+          git diff --name-status --no-renames -z "$baseline" "$GITHUB_SHA" > "$RUNNER_TEMP/ui-4a-paths"
+          while IFS= read -r -d '' status; do
+            IFS= read -r -d '' path
+            if [[ "$status" != A ]]; then
+              printf 'Unexpected change status %q for %q\n' "$status" "$path" >&2
+              exit 1
+            fi
+            case "$path" in
+              .github/workflows/selective-update-validation.yml|ci/package.json|ci/package-lock.json|ci/browser-host.mjs|ci/browser.spec.mjs) ;;
+              *) printf 'Unexpected changed path %q\n' "$path" >&2; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/ui-4a-paths"
+          for path in .github/workflows/selective-update-validation.yml ci/{package.json,package-lock.json,browser-host.mjs,browser.spec.mjs}; do
+            git cat-file -e "$GITHUB_SHA:$path"
+            [[ -f "$path" && ! -L "$path" ]]
+          done
+          echo '- Baseline ancestry and five added paths: passed' >> "$GITHUB_STEP_SUMMARY"
+      - name: Check backend syntax
+        run: |
+          for path in index.js client.js lib/{profile,restart,scope,store}.mjs; do
+            node --check "$path"
+          done
+      - name: Run 90 backend tests
+        shell: bash
+        env:
+          NODE_OPTIONS: --test-reporter=tap
+        run: |
+          if npm test | tee "$RUNNER_TEMP/ui-4a-backend.tap" &&
+             grep -Fx '# tests 90' "$RUNNER_TEMP/ui-4a-backend.tap" &&
+             grep -Fx '# pass 90' "$RUNNER_TEMP/ui-4a-backend.tap" &&
+             grep -Fx '# fail 0' "$RUNNER_TEMP/ui-4a-backend.tap" &&
+             grep -Fx '# skipped 0' "$RUNNER_TEMP/ui-4a-backend.tap"; then
+            echo '- Backend tests: 90 passed' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '- Backend tests: failed or unexpected count' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  browser:
+    name: Browser E2E
+    needs: backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Install Chinese fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          fc-match ':lang=zh-cn' | grep -F 'Noto Sans CJK'
+      - name: Run A01–A12
+        id: e2e
+        shell: bash
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ui-4a-results.json
+          UI4A_SCREENSHOTS: ${{ runner.temp }}/ui-4a-screenshots
+          UI4A_FAILURES: ${{ runner.temp }}/ui-4a-failures
+        run: |
+          node --check browser-host.mjs
+          node --check browser.spec.mjs
+          chromium_version=$(node --input-type=module -e "import { chromium } from 'playwright'; const b = await chromium.launch(); console.log(b.version()); await b.close()")
+          printf '### Browser E2E\n\n- Node: %s\n- %s\n- Chromium: %s\n' \
+            "$(node --version)" "$(npx playwright --version)" "$chromium_version" >> "$GITHUB_STEP_SUMMARY"
+          if npx playwright test browser.spec.mjs --workers=1 --retries=0 --forbid-only --reporter=line,json &&
+            node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'));
+          const specs = [];
+          function collect(suite) {
+            specs.push(...(suite.specs ?? []));
+            for (const child of suite.suites ?? []) collect(child);
+          }
+          collect({ suites: report.suites });
+          assert.equal(report.stats.skipped, 0);
+          assert.equal(report.stats.unexpected, 0);
+          assert.equal(report.stats.flaky, 0);
+          assert.equal(report.errors.length, 0);
+          for (const spec of specs) {
+            assert.ok(spec.tests.length > 0 && spec.tests.every(test =>
+              test.status === 'expected' && test.results.length === 1 && test.results[0].status === 'passed'
+            ), spec.title);
+          }
+          for (let n = 1; n <= 12; n++) {
+            const id = 'A' + String(n).padStart(2, '0');
+            assert.ok(specs.some(spec => spec.title.startsWith(id + ' ')), 'Missing ' + id);
+          }
+          JS
+          then
+            echo '- A01–A12: passed' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '- A01–A12: failed or incomplete' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Check screenshots
+        shell: bash
+        env:
+          UI4A_SCREENSHOTS: ${{ runner.temp }}/ui-4a-screenshots
+        run: |
+          printf '\nScreenshots\n\n' >> "$GITHUB_STEP_SUMMARY"
+          for name in S01-settings-dark S02-settings-light S03-preview-expanded S04-allowlist-dialog \
+            S05-blocklist-conflict S06-save-confirm S07-narrow-long-list S08-update-popup; do
+            test -s "$UI4A_SCREENSHOTS/$name.png"
+            printf -- '- %s.png\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-4a-screenshots
+          path: ${{ runner.temp }}/ui-4a-screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.e2e.outcome == 'failure'
+        with:
+          name: ui-4a-failure-screenshots
+          path: ${{ runner.temp }}/ui-4a-failures/*.png
+          retention-days: 7
