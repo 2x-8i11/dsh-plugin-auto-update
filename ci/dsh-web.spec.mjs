@@ -530,6 +530,29 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     );
   const countInFlight = (pathname, method) =>
     apiRecords.filter((item) => matchApi(item, pathname, method) && item.state === 'in-flight').length;
+  const inFlightApiDetails = (pathname, method) =>
+    JSON.stringify(
+      apiRecords
+        .filter((item) => matchApi(item, pathname, method) && item.state === 'in-flight')
+        .map((item) => ({
+          seq: item.seq,
+          method: item.method,
+          pathname: item.pathname,
+          state: item.state,
+          status: item.status,
+          finished: item.finished,
+          bodyParsed: item.bodyParsed,
+        })),
+    );
+  const waitForNoInFlight = async (timeoutMs, label) => {
+    try {
+      await expect.poll(() => countInFlight(), { timeout: timeoutMs }).toBe(0);
+    } catch (error) {
+      throw new Error(
+        `${label} (in-flight: ${inFlightApiDetails()}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
   const latestCompleted = (pathname, method) => {
     for (let i = apiRecords.length - 1; i >= 0; i -= 1) {
       const item = apiRecords[i];
@@ -800,7 +823,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
     await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
     await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-    await expect.poll(() => countInFlight(), { timeout: 15_000 }).toBe(0);
+    await waitForNoInFlight(15_000, 'B02 initial API requests did not settle');
 
     const cardOrder = await page.evaluate((titles) => {
       const positions = titles.map((title) => {
@@ -838,6 +861,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.equal(statusResp.fix.running, false);
     assert.deepEqual(statusResp.config, diskConfig);
 
+    await waitForNoInFlight(10_000, 'B02 status verification request did not settle');
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
     const preAuthFailures = apiRecords.filter(
@@ -861,7 +885,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       'Unexpected pre-authentication API failures',
     );
     assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight(), 0);
+    assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
     assert.deepEqual(registry.getQueriedPackages('quiet'), []);
     assert.deepEqual(registry.getUnexpectedQueries(), []);
     assert.deepEqual(registry.getTarballDownloads(), []);
@@ -923,7 +947,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       await expect(page.getByText(pkg.name, { exact: true }).first()).toBeVisible();
     }
 
-    await expect.poll(() => countInFlight(), { timeout: 15_000 }).toBe(0);
+    await waitForNoInFlight(15_000, 'B03 preview API requests did not settle');
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
     assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
@@ -954,7 +978,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     // Wait until post-save status refresh, preview refresh, and button unlock all settle.
     await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeSave + 1);
     await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeSave + 1);
-    await expect.poll(() => countInFlight(), { timeout: 15_000 }).toBe(0);
+    await waitForNoInFlight(15_000, 'B09 post-save API requests did not settle');
     await expect(page.getByText('已保存')).toBeVisible();
     await expect(page.getByText(/2 个参与检查 · 4 个跳过/)).toBeVisible();
     await expect(saveBtn).toBeEnabled();
@@ -981,6 +1005,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.deepEqual(statusBefore.config.updateScope, INITIAL_ALLOWLIST_CONFIG.updateScope);
 
     const logsBeforeRun = await host.readHostLogEntries();
+    await waitForNoInFlight(10_000, 'B09 pre-run status verification request did not settle');
     assert.equal(logsBeforeRun.filter((entry) => entry.event === 'checked').length, 0);
     assert.equal(logsBeforeRun.filter((entry) => entry.event === 'fix-start').length, 0);
     assert.equal(logsBeforeRun.filter((entry) => entry.event === 'updated').length, 0);
@@ -988,7 +1013,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 0);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
     assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight(), 0);
+    assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
     assert.deepEqual(registry.getQueriedPackages('preview'), []);
     assert.deepEqual(registry.getViolations(), []);
 
@@ -1014,7 +1039,7 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
     await expect.poll(() => countCompleted('/dsh-auto-update/status', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(statusBeforeRun + 1);
     await expect.poll(() => countCompleted('/dsh-auto-update/log', 'GET'), { timeout: 15_000 }).toBeGreaterThanOrEqual(logBeforeRun + 1);
     await expect.poll(() => countCompleted('/dsh-auto-update/scope/preview', 'POST'), { timeout: 15_000 }).toBeGreaterThanOrEqual(previewBeforeRun + 1);
-    await expect.poll(() => countInFlight(), { timeout: 15_000 }).toBe(0);
+    await waitForNoInFlight(15_000, 'B09 post-run refresh API requests did not settle');
     await expect(runBtn).toBeEnabled();
     await expect(saveBtn).toBeEnabled();
 
@@ -1070,14 +1095,14 @@ test.describe.serial('UI-4B-1 real DSH Web feasibility', () => {
       assert.equal(profileAfter.bundles.includes(pkg.name), pkg.initialEnabled);
     }
 
-    await expect.poll(() => countInFlight(), { timeout: 10_000 }).toBe(0);
+    await waitForNoInFlight(10_000, 'B09 post-run status verification request did not settle');
     assert.equal(countIssued('/dsh-auto-update/run', 'POST'), 1);
     assert.equal(countCompleted('/dsh-auto-update/run', 'POST'), 1);
     assert.equal(countFailed('/dsh-auto-update/run', 'POST'), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight('/dsh-auto-update/run', 'POST'), 0);
+    assert.equal(countInFlight('/dsh-auto-update/run', 'POST'), 0, `Unexpected in-flight /run requests: ${inFlightApiDetails('/dsh-auto-update/run', 'POST')}`);
     assert.equal(countIssued('/dsh-auto-update/fix', 'POST'), 0);
     assert.equal(countFailed(), 0, `Unexpected API failures after authentication: ${failedApiDetails()}`);
-    assert.equal(countInFlight(), 0);
+    assert.equal(countInFlight(), 0, `Unexpected in-flight API requests: ${inFlightApiDetails()}`);
     assert.deepEqual(registry.getQueriedPackages('quiet'), []);
     assert.deepEqual(registry.getQueriedPackages('preview'), []);
     assert.deepEqual(registry.getQueriedPackages('check'), expectedChecked);
