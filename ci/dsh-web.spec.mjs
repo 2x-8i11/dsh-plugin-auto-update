@@ -38,6 +38,7 @@ const ONBOARDING_DIALOGS = '[role="dialog"]:not([data-shortcut-modal="settings"]
 const SETTINGS_DIALOG = '[role="dialog"][data-shortcut-modal="settings"]';
 
 const RE_SETTINGS = /^(设置|Settings)$/i;
+const RE_SETTINGS_MENU = /^(设置|Settings)(?:\s|$)/i;
 const RE_ACCOUNT_MENU = /^(账号菜单|Account menu)$/i;
 const RE_CONTINUE = /^(继续|Continue)$/i;
 const RE_CLOSE = /^(关闭|Close)$/i;
@@ -172,6 +173,7 @@ async function collectNavigationDomSnapshot(page) {
     );
     const root = document.getElementById('root');
     const navItems = [];
+    const menuItems = [];
     if (settings) {
       const navRoots = Array.from(settings.querySelectorAll('nav, [role="navigation"]'));
       const scopes = navRoots.length > 0 ? navRoots : [settings];
@@ -194,12 +196,32 @@ async function collectNavigationDomSnapshot(page) {
         }
       }
     }
+    const menuSelector = '[role="menu"]';
+    const visibleMenus = Array.from(document.querySelectorAll(menuSelector)).filter(isVisible);
+    const seenMenuItems = new Set();
+    outerMenus: for (const menu of visibleMenus) {
+      for (const el of menu.querySelectorAll('[role="menuitem"]')) {
+        if (seenMenuItems.has(el) || !isVisible(el)) continue;
+        seenMenuItems.add(el);
+        const rawName = el.getAttribute('aria-label')
+          || el.innerText
+          || el.textContent
+          || el.getAttribute('title')
+          || '';
+        menuItems.push({
+          role: el.getAttribute('role') || 'menuitem',
+          name: String(rawName).replace(/\s+/g, ' ').trim().slice(0, 80),
+        });
+        if (menuItems.length >= 40) break outerMenus;
+      }
+    }
     return {
       lang: document.documentElement.lang || null,
       settingsDialogVisible: Boolean(settings),
       onboardingDialogVisible: onboardingVisible,
       rootInert: root ? root.inert === true : null,
       visibleSettingsNavItems: navItems,
+      visibleMenuItems: menuItems,
     };
   });
 }
@@ -258,6 +280,7 @@ async function collectNavigationDiagnostics({ page, phase, step, error, pageErro
     onboardingDialogVisible: false,
     rootInert: null,
     visibleSettingsNavItems: [],
+    visibleMenuItems: [],
     clientScriptResources: [],
     pageErrors: [],
     consoleErrors: [],
@@ -271,6 +294,10 @@ async function collectNavigationDiagnostics({ page, phase, step, error, pageErro
     diagnostic.onboardingDialogVisible = Boolean(dom.onboardingDialogVisible);
     diagnostic.rootInert = typeof dom.rootInert === 'boolean' ? dom.rootInert : null;
     diagnostic.visibleSettingsNavItems = (dom.visibleSettingsNavItems || []).slice(0, 40).map((item) => ({
+      role: String(item.role ?? '').slice(0, 24),
+      name: sanitizeDiagnosticText(item.name, redact, 80),
+    }));
+    diagnostic.visibleMenuItems = (dom.visibleMenuItems || []).slice(0, 40).map((item) => ({
       role: String(item.role ?? '').slice(0, 24),
       name: sanitizeDiagnosticText(item.name, redact, 80),
     }));
@@ -351,7 +378,9 @@ async function openPluginSettingsPage(page, {
     let onboardingActions = 0;
     let quietSince = null;
     let onboardingComplete = false;
-    while (remaining() > 0) {
+    const onboardingDeadline = Math.min(deadline, Date.now() + 20_000);
+    const onboardingRemaining = () => Math.max(0, onboardingDeadline - Date.now());
+    while (onboardingRemaining() > 0) {
       const dialog = await firstVisible(onboardingDialogs);
       if (!dialog) {
         const inert = await readRootInert(page).catch(() => null);
@@ -377,12 +406,15 @@ async function openPluginSettingsPage(page, {
       if (onboardingActions > 8) {
         throw new Error('Onboarding required more than 8 safe actions.');
       }
-      await action.click({ timeout: clickTimeout() });
-      await action.waitFor({ state: 'hidden', timeout: Math.max(1, Math.min(5000, remaining())) }).catch(() => {});
+      await action.click({ timeout: Math.max(1, Math.min(5000, onboardingRemaining())) });
+      await action.waitFor({
+        state: 'hidden',
+        timeout: Math.max(1, Math.min(5000, onboardingRemaining())),
+      }).catch(() => {});
       await sleep(150);
     }
     if (!onboardingComplete) {
-      throw new Error('Onboarding dialog did not disappear or #root remained inert.');
+      throw new Error('Onboarding budget exhausted before completing (20_000ms independent limit, capped by the 60s navigation deadline).');
     }
     if (remaining() <= 0) throw new Error('Navigation budget exhausted before opening settings.');
 
@@ -409,7 +441,7 @@ async function openPluginSettingsPage(page, {
       if (!accountMenu) throw new Error('Account menu trigger disappeared before click.');
       await accountMenu.click({ timeout: clickTimeout() });
       step = 'settings-menu-item';
-      const settingsMenuItem = await waitForVisibleMenuItem(page, RE_SETTINGS, bounded(5000));
+      const settingsMenuItem = await waitForVisibleMenuItem(page, RE_SETTINGS_MENU, bounded(5000));
       if (!settingsMenuItem) throw new Error('Account menu did not show a visible Settings menu item.');
       await settingsMenuItem.click({ timeout: clickTimeout() });
     }
