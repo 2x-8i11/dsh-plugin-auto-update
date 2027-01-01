@@ -395,7 +395,10 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1))',
         borderRadius: 8,
         padding: '8px 10px',
-        margin: '0 0 12px',
+        marginTop: 0,
+        marginRight: 0,
+        marginBottom: 12,
+        marginLeft: 0,
       },
       warnNotice: {
         fontSize: 12.5,
@@ -405,7 +408,10 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-state-warn-primary, rgba(210,153,34,0.4))',
         borderRadius: 8,
         padding: '8px 10px',
-        margin: '0 0 12px',
+        marginTop: 0,
+        marginRight: 0,
+        marginBottom: 12,
+        marginLeft: 0,
       },
       errorNotice: {
         fontSize: 12.5,
@@ -415,7 +421,10 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-state-error-primary, rgba(248,81,73,0.4))',
         borderRadius: 8,
         padding: '8px 10px',
-        margin: '0 0 12px',
+        marginTop: 0,
+        marginRight: 0,
+        marginBottom: 12,
+        marginLeft: 0,
       },
       btnDisabled: {
         opacity: 0.5,
@@ -1512,11 +1521,19 @@ window.__ModuleLoader__.load({
               'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
             );
             const focusable = Array.prototype.slice.call(nodes || []);
-            if (focusable.length === 0) return;
+            if (focusable.length === 0) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              return;
+            }
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
             const active = typeof document !== 'undefined' ? document.activeElement : null;
-            if (event.shiftKey && active === first) {
+            const inside = Boolean(active && dialogRef.current.contains(active));
+            if (!inside) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              const target = event.shiftKey ? last : first;
+              if (typeof target.focus === 'function') target.focus();
+            } else if (event.shiftKey && (active === first || active === dialogRef.current)) {
               if (typeof event.preventDefault === 'function') event.preventDefault();
               if (typeof last.focus === 'function') last.focus();
             } else if (!event.shiftKey && active === last) {
@@ -1527,6 +1544,23 @@ window.__ModuleLoader__.load({
         },
         [cancelOnce],
       );
+
+      const handleBackdropMouseDown = useCallback((event) => {
+        if (!event || event.target !== event.currentTarget) return;
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        const dialog = dialogRef.current;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (dialog && (!active || !dialog.contains(active))) {
+          if (searchInputRef.current && !searchInputRef.current.disabled && typeof searchInputRef.current.focus === 'function') {
+            searchInputRef.current.focus();
+          } else if (typeof dialog.querySelectorAll === 'function') {
+            const nodes = dialog.querySelectorAll(
+              'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            if (nodes && nodes[0] && typeof nodes[0].focus === 'function') nodes[0].focus();
+          }
+        }
+      }, []);
 
       useEffect(() => {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
@@ -1808,7 +1842,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: S.backdrop },
+        { style: S.backdrop, onMouseDown: handleBackdropMouseDown },
         h(
           'div',
           {
@@ -1839,7 +1873,7 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: { ...T.hint, marginTop: 4 } }, dialogDesc),
             inactiveNotice
-              ? h('div', { style: { ...T.notice, margin: '8px 0 0' } }, inactiveNotice)
+              ? h('div', { style: { ...T.notice, marginTop: 8, marginBottom: 0 } }, inactiveNotice)
               : null,
           ),
           h(
@@ -1971,11 +2005,19 @@ window.__ModuleLoader__.load({
               'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
             );
             const focusable = Array.prototype.slice.call(nodes || []);
-            if (focusable.length === 0) return;
+            if (focusable.length === 0) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              return;
+            }
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
             const active = typeof document !== 'undefined' ? document.activeElement : null;
-            if (event.shiftKey && active === first) {
+            const inside = Boolean(active && dialogRef.current.contains(active));
+            if (!inside) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              const target = event.shiftKey ? last : first;
+              if (typeof target.focus === 'function') target.focus();
+            } else if (event.shiftKey && (active === first || active === dialogRef.current)) {
               if (typeof event.preventDefault === 'function') event.preventDefault();
               if (typeof last.focus === 'function') last.focus();
             } else if (!event.shiftKey && active === last) {
@@ -1986,6 +2028,23 @@ window.__ModuleLoader__.load({
         },
         [cancelOnce],
       );
+
+      const handleBackdropMouseDown = useCallback((event) => {
+        if (!event || event.target !== event.currentTarget) return;
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        const dialog = dialogRef.current;
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (dialog && (!active || !dialog.contains(active))) {
+          if (cancelBtnRef.current && !cancelBtnRef.current.disabled && typeof cancelBtnRef.current.focus === 'function') {
+            cancelBtnRef.current.focus();
+          } else if (typeof dialog.querySelectorAll === 'function') {
+            const nodes = dialog.querySelectorAll(
+              'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            if (nodes && nodes[0] && typeof nodes[0].focus === 'function') nodes[0].focus();
+          }
+        }
+      }, []);
 
       useEffect(() => {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
@@ -2026,7 +2085,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: S.backdrop },
+        { style: S.backdrop, onMouseDown: handleBackdropMouseDown },
         h(
           'div',
           {
