@@ -236,6 +236,16 @@ function sendJson(res, status, body, method = 'GET') {
   res.end(method === 'HEAD' ? undefined : payload);
 }
 
+function sanitizeUserAgent(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  return raw
+    .replace(/https?:\/\/\S+/gi, '[url-omitted]')
+    .replace(/\b((?:token|code|auth|secret)=)[^&\s"'<>]+/gi, '$1[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
 function decodePackagePath(pathname) {
   if (!pathname || pathname === '/') return null;
   const trimmed = pathname.replace(/^\/+/, '');
@@ -267,6 +277,7 @@ export async function createFixtureRegistry({
   let currentAllowedTarball100Packages = allowedTarball100Packages ? new Set(allowedTarball100Packages) : null;
   let currentAllowTarball110 = Boolean(allowTarball110);
   let currentAllowedTarball110Packages = allowedTarball110Packages ? new Set(allowedTarball110Packages) : null;
+  let recordSeq = 0;
   const records = [];
   const pkgByName = new Map();
   const pkgByShortId = new Map();
@@ -287,9 +298,10 @@ export async function createFixtureRegistry({
     const parsedUrl = new URL(req.url || '/', baseUrl || 'http://127.0.0.1');
     const pathname = parsedUrl.pathname;
     const at = new Date().toISOString();
+    const userAgent = sanitizeUserAgent(req.headers['user-agent']);
 
     if (method !== 'GET' && method !== 'HEAD') {
-      records.push({ at, phase: currentPhase, kind: 'method-violation', method, pathname, violation: 'read-only-method' });
+      records.push({ seq: ++recordSeq, at, phase: currentPhase, kind: 'method-violation', method, pathname, userAgent, violation: 'read-only-method' });
       sendJson(res, 405, { error: 'Read-only fixture registry' }, method);
       return;
     }
@@ -298,6 +310,7 @@ export async function createFixtureRegistry({
       const tarballMatch = /^\/tarballs\/([a-z0-9-]+)-(\d+\.\d+\.\d+)\.tgz$/.exec(pathname);
       if (!tarballMatch) {
         records.push({
+          seq: ++recordSeq,
           at,
           phase: currentPhase,
           kind: 'tarball-download',
@@ -305,6 +318,7 @@ export async function createFixtureRegistry({
           pathname,
           packageName: null,
           version: null,
+          userAgent,
           violation: 'tarball-unexpected-path',
         });
         sendJson(res, 403, { error: 'Unexpected tarball path' }, method);
@@ -314,6 +328,7 @@ export async function createFixtureRegistry({
       const pkg = pkgByShortId.get(shortId);
       if (!pkg) {
         records.push({
+          seq: ++recordSeq,
           at,
           phase: currentPhase,
           kind: 'tarball-download',
@@ -321,6 +336,7 @@ export async function createFixtureRegistry({
           pathname,
           packageName: null,
           version,
+          userAgent,
           violation: 'tarball-unknown-package',
         });
         sendJson(res, 403, { error: 'Unknown tarball package' }, method);
@@ -329,6 +345,7 @@ export async function createFixtureRegistry({
       if (version === pkg.updateVersion) {
         if (!currentAllowTarball110) {
           records.push({
+            seq: ++recordSeq,
             at,
             phase: currentPhase,
             kind: 'tarball-download',
@@ -336,6 +353,7 @@ export async function createFixtureRegistry({
             pathname,
             packageName: pkg.name,
             version,
+            userAgent,
             violation: 'tarball-1.1.0-forbidden',
           });
           sendJson(res, 403, { error: 'Downloading fixture version 1.1.0 is forbidden' }, method);
@@ -343,6 +361,7 @@ export async function createFixtureRegistry({
         }
         if (currentAllowedTarball110Packages && !currentAllowedTarball110Packages.has(pkg.name)) {
           records.push({
+            seq: ++recordSeq,
             at,
             phase: currentPhase,
             kind: 'tarball-download',
@@ -350,6 +369,7 @@ export async function createFixtureRegistry({
             pathname,
             packageName: pkg.name,
             version,
+            userAgent,
             violation: 'tarball-1.1.0-unexpected-package',
           });
           sendJson(res, 403, { error: `Downloading fixture ${pkg.name}@${version} is forbidden in phase ${currentPhase}` }, method);
@@ -357,6 +377,7 @@ export async function createFixtureRegistry({
         }
         const tgz = tarballs110.get(shortId).tgz;
         records.push({
+          seq: ++recordSeq,
           at,
           phase: currentPhase,
           kind: 'tarball-download',
@@ -364,6 +385,7 @@ export async function createFixtureRegistry({
           pathname,
           packageName: pkg.name,
           version,
+          userAgent,
         });
         res.writeHead(200, {
           'content-type': 'application/octet-stream',
@@ -376,6 +398,7 @@ export async function createFixtureRegistry({
       if (version === pkg.installedVersion) {
         if (!currentAllowTarball100) {
           records.push({
+            seq: ++recordSeq,
             at,
             phase: currentPhase,
             kind: 'tarball-download',
@@ -383,6 +406,7 @@ export async function createFixtureRegistry({
             pathname,
             packageName: pkg.name,
             version,
+            userAgent,
             violation: 'tarball-1.0.0-forbidden-in-phase',
           });
           sendJson(res, 403, { error: `Downloading fixture ${version} is forbidden in phase ${currentPhase}` }, method);
@@ -390,6 +414,7 @@ export async function createFixtureRegistry({
         }
         if (currentAllowedTarball100Packages && !currentAllowedTarball100Packages.has(pkg.name)) {
           records.push({
+            seq: ++recordSeq,
             at,
             phase: currentPhase,
             kind: 'tarball-download',
@@ -397,6 +422,7 @@ export async function createFixtureRegistry({
             pathname,
             packageName: pkg.name,
             version,
+            userAgent,
             violation: 'tarball-1.0.0-unexpected-package',
           });
           sendJson(res, 403, { error: `Downloading fixture ${pkg.name}@${version} is forbidden in phase ${currentPhase}` }, method);
@@ -404,6 +430,7 @@ export async function createFixtureRegistry({
         }
         const tgz = tarballs100.get(shortId).tgz;
         records.push({
+          seq: ++recordSeq,
           at,
           phase: currentPhase,
           kind: 'tarball-download',
@@ -411,6 +438,7 @@ export async function createFixtureRegistry({
           pathname,
           packageName: pkg.name,
           version,
+          userAgent,
         });
         res.writeHead(200, {
           'content-type': 'application/octet-stream',
@@ -421,6 +449,7 @@ export async function createFixtureRegistry({
         return;
       }
       records.push({
+        seq: ++recordSeq,
         at,
         phase: currentPhase,
         kind: 'tarball-download',
@@ -428,6 +457,7 @@ export async function createFixtureRegistry({
         pathname,
         packageName: pkg.name,
         version,
+        userAgent,
         violation: 'tarball-unknown-version',
       });
       sendJson(res, 403, { error: 'Unexpected tarball version' }, method);
@@ -437,18 +467,20 @@ export async function createFixtureRegistry({
     const decodedPkg = decodePackagePath(pathname);
     if (decodedPkg && pkgByName.has(decodedPkg)) {
       const pkg = pkgByName.get(decodedPkg);
-      records.push({ at, phase: currentPhase, kind: 'packument', method, pathname, packageName: pkg.name });
+      records.push({ seq: ++recordSeq, at, phase: currentPhase, kind: 'packument', method, pathname, packageName: pkg.name, userAgent });
       sendJson(res, 200, buildPackument(pkg, baseUrl, tarballs100.get(pkg.shortId), tarballs110.get(pkg.shortId)), method);
       return;
     }
 
     records.push({
+      seq: ++recordSeq,
       at,
       phase: currentPhase,
       kind: 'other-package',
       method,
       pathname,
       packageName: decodedPkg || pathname,
+      userAgent,
       ...(currentPhase !== 'prepare' ? { violation: 'unexpected-package-query' } : {}),
     });
     sendJson(res, 404, { error: 'Not found in fixture registry' }, method);
@@ -537,6 +569,19 @@ export async function createFixtureRegistry({
       return filterByPhase(targetPhase)
         .filter((item) => Boolean(item.violation))
         .map((item) => ({ ...item }));
+    },
+    getRedactedTimeline(targetPhase) {
+      return filterByPhase(targetPhase).map((item) => ({
+        seq: item.seq,
+        at: item.at,
+        phase: item.phase,
+        kind: item.kind,
+        method: item.method,
+        packageName: item.packageName ?? null,
+        version: item.version ?? null,
+        userAgent: item.userAgent ?? null,
+        ...(item.violation ? { violation: item.violation } : {}),
+      }));
     },
     async close({ timeoutMs = 5000 } = {}) {
       server.closeIdleConnections?.();

@@ -807,6 +807,25 @@ test.describe.serial('UI-4C real DSH Web native update and in-use repair validat
     hostController = null;
   };
 
+  const assertStrictQueriedWithDiagnostics = async (phaseName, label) => {
+    const queried = registry.getQueriedPackages(phaseName);
+    const expected = [...ELIGIBLE_ACE].sort();
+    if (JSON.stringify(queried) !== JSON.stringify(expected)) {
+      const diskNow = await host.readDiskProfileState().catch(() => null);
+      const diag = JSON.stringify({
+        queried,
+        violations: registry.getViolations(phaseName),
+        timeline: registry.getRedactedTimeline(phaseName),
+        diskVersions: diskNow?.installedVersions ?? null,
+        diskEnabled: diskNow
+          ? Object.fromEntries(FIXTURE_PACKAGES.map((p) => [p.name, diskNow.bundles.includes(p.name)]))
+          : null,
+      });
+      assert.deepEqual(queried, expected, `${label} unexpected registry queries: ${diag}`);
+    }
+    assert.deepEqual(queried.filter((name) => EXCLUDED_BDF.includes(name)), []);
+  };
+
   const assertExact110Downloads = (phaseName) => {
     const downloads = registry.getTarballDownloads(phaseName);
     for (const d of downloads) {
@@ -1190,9 +1209,7 @@ test.describe.serial('UI-4C real DSH Web native update and in-use repair validat
     await captureEvidenceScreenshot(page, dlg, 'C-S01-u09-applied.png');
 
     assert.deepEqual(registry.getQueriedPackages('c01-quiet'), []);
-    const c01Queried = registry.getQueriedPackages('c01-u09-update');
-    assert.deepEqual(c01Queried, [...ELIGIBLE_ACE].sort());
-    assert.deepEqual(c01Queried.filter((name) => EXCLUDED_BDF.includes(name)), []);
+    await assertStrictQueriedWithDiagnostics('c01-u09-update', 'C01');
     assertExact110Downloads('c01-u09-update');
     assert.deepEqual(registry.getQueriedPackages('c01-post-run'), []);
     assert.deepEqual(registry.getTarballDownloads('c01-post-run'), []);
@@ -1433,9 +1450,7 @@ test.describe.serial('UI-4C real DSH Web native update and in-use repair validat
       ELIGIBLE_ACE.map((name) => ({ name, from: '1.0.0', to: '1.1.0' })),
     );
 
-    const c04Queried = registry.getQueriedPackages('c04-u10-fix');
-    assert.deepEqual(c04Queried, [...ELIGIBLE_ACE].sort());
-    assert.deepEqual(c04Queried.filter((name) => EXCLUDED_BDF.includes(name)), []);
+    await assertStrictQueriedWithDiagnostics('c04-u10-fix', 'C04');
     assertExact110Downloads('c04-u10-fix');
     assert.deepEqual(registry.getQueriedPackages('c04-post-fix'), []);
     assert.deepEqual(registry.getTarballDownloads('c04-post-fix'), []);
