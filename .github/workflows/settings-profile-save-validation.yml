@@ -1,0 +1,36 @@
+name: Settings Profile Save Validation
+
+on:
+  push:
+    branches: [ci/settings-profile-save-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Settings regression (Linux / Node 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check branch isolation and diff
+        run: |
+          base=a4030aacd60c7de57e9175f493507deabf7eeea0
+          fix=d87be0d6d04818cbaf28d090cb79d805390b3a6a
+          test "$(git rev-parse HEAD^)" = "$fix"
+          test "$(git diff --name-only "$fix" HEAD)" = ".github/workflows/settings-profile-save-validation.yml"
+          git diff --check "$base" HEAD
+      - name: Check JavaScript syntax
+        run: |
+          for file in index.js client.js lib/*.mjs; do
+            node --check "$file"
+          done
+      - name: Run regression tests
+        run: npm test
