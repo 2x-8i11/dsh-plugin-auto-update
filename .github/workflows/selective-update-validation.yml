@@ -39,15 +39,15 @@ jobs:
               exit 1
             fi
             case "$path" in
-              .github/workflows/selective-update-validation.yml|ci/package.json|ci/package-lock.json|ci/browser-host.mjs|ci/browser.spec.mjs|ci/dsh-web.mjs|ci/fixture-registry.mjs|ci/dsh-web.spec.mjs) ;;
+              .github/workflows/selective-update-validation.yml|ci/package.json|ci/package-lock.json|ci/browser-host.mjs|ci/browser.spec.mjs|ci/dsh-web.mjs|ci/fixture-registry.mjs|ci/dsh-web.spec.mjs|ci/dsh-web-update.spec.mjs) ;;
               *) printf 'Unexpected changed path %q\n' "$path" >&2; exit 1 ;;
             esac
           done < "$RUNNER_TEMP/ui-4a-paths"
-          for path in .github/workflows/selective-update-validation.yml ci/{package.json,package-lock.json,browser-host.mjs,browser.spec.mjs,dsh-web.mjs,fixture-registry.mjs,dsh-web.spec.mjs}; do
+          for path in .github/workflows/selective-update-validation.yml ci/{package.json,package-lock.json,browser-host.mjs,browser.spec.mjs,dsh-web.mjs,fixture-registry.mjs,dsh-web.spec.mjs,dsh-web-update.spec.mjs}; do
             git cat-file -e "$GITHUB_SHA:$path"
             [[ -f "$path" && ! -L "$path" ]]
           done
-          echo '- Baseline ancestry and eight added paths: passed' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Baseline ancestry and nine added paths: passed' >> "$GITHUB_STEP_SUMMARY"
       - name: Check backend syntax
         run: |
           for path in index.js client.js lib/{profile,restart,scope,store}.mjs; do
@@ -403,5 +403,254 @@ jobs:
             if [[ -d "$resolved_target/dsh-home/auto-update" && ! -L "$resolved_target/dsh-home/auto-update" ]]; then
               chmod u+rwx -- "$resolved_target/dsh-home/auto-update" || true
             fi
+            rm -rf -- "$resolved_target"
+          fi
+
+  dsh_web_apply:
+    name: DSH Web Update & Fix
+    needs: dsh_web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check Node version and UI-4C script syntax
+        shell: bash
+        run: |
+          node --input-type=module -e "import { assertNodeVersion } from './ci/dsh-web.mjs'; console.log('Node:', assertNodeVersion());"
+          node --check ci/fixture-registry.mjs
+          node --check ci/dsh-web.mjs
+          node --check ci/dsh-web-update.spec.mjs
+      - name: Install CI Playwright dependencies
+        working-directory: ci
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Install Chinese fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          fc-match ':lang=zh-cn' | grep -F 'Noto Sans CJK'
+      - name: Prepare isolated UI-4C DSH Web instances (u09 and u10)
+        shell: bash
+        env:
+          UI4C_ALLOW_HOST_EXEC: '1'
+        run: |
+          set -euo pipefail
+          test -n "${RUNNER_TEMP:-}"
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
+          [[ "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+          test -n "${GITHUB_WORKSPACE:-}"
+          work_dir="$RUNNER_TEMP/ui-4c-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$work_dir"
+          printf '%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$work_dir/.ui4c-run-id"
+          printf 'UI4C_WORK_DIR=%s\n' "$work_dir" >> "$GITHUB_ENV"
+          UI4C_WORK_DIR="$work_dir" UI4C_REPO_DIR="$GITHUB_WORKSPACE" node ci/dsh-web.mjs prepare-ui4c
+      - name: Run UI-4C (C01–C05) in isolated loopback-only network namespace
+        id: dsh_web_apply
+        shell: bash
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/ui-4c-results.json
+        run: |
+          set -euo pipefail
+          test "${GITHUB_ACTIONS:-}" = "true"
+          test "${RUNNER_ENVIRONMENT:-}" = "github-hosted"
+          test "${RUNNER_OS:-}" = "Linux"
+          test -n "${RUNNER_TEMP:-}"
+          expected_work_dir="$RUNNER_TEMP/ui-4c-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test "${UI4C_WORK_DIR:-}" = "$expected_work_dir"
+          test -f "$UI4C_WORK_DIR/prep-summary.json"
+
+          netns_name="ui4c-netns"
+          sudo ip netns del "$netns_name" 2>/dev/null || true
+          sudo ip netns add "$netns_name"
+          sudo ip netns exec "$netns_name" ip link set lo up
+
+          runner_user="$(id -un)"
+          runner_home="$HOME"
+          node_bin_dir="$(dirname "$(command -v node)")"
+          iso_path="$node_bin_dir:/usr/local/bin:/usr/bin:/bin"
+          pw_browsers="${PLAYWRIGHT_BROWSERS_PATH:-$runner_home/.cache/ms-playwright}"
+          chromium_exec="$(cd ci && node --input-type=module -e "import { chromium } from '@playwright/test'; console.log(chromium.executablePath());")"
+          test -x "$chromium_exec"
+
+          mkdir -p "$UI4C_WORK_DIR/pw-home" "$UI4C_WORK_DIR/pw-cache" "$UI4C_WORK_DIR/pw-config" "$UI4C_WORK_DIR/tmp" "$UI4C_WORK_DIR/screenshots"
+
+          # Run non-root inside isolated loopback-only netns with real runner identity and isolated HOME/cache (no Actions credentials).
+          sudo ip netns exec "$netns_name" runuser -u "$runner_user" -- \
+            env -i \
+              PATH="$iso_path" \
+              HOME="$UI4C_WORK_DIR/pw-home" \
+              USER="$runner_user" \
+              LANG="C.UTF-8" \
+              LC_ALL="C.UTF-8" \
+              TZ="UTC" \
+              XDG_CACHE_HOME="$UI4C_WORK_DIR/pw-cache" \
+              XDG_CONFIG_HOME="$UI4C_WORK_DIR/pw-config" \
+              TMPDIR="$UI4C_WORK_DIR/tmp" \
+              GITHUB_ACTIONS="$GITHUB_ACTIONS" \
+              RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              RUNNER_OS="$RUNNER_OS" \
+              RUNNER_TEMP="$RUNNER_TEMP" \
+              PLAYWRIGHT_BROWSERS_PATH="$pw_browsers" \
+              UI4C_CHROMIUM_PATH="$chromium_exec" \
+              PLAYWRIGHT_JSON_OUTPUT_FILE="$PLAYWRIGHT_JSON_OUTPUT_FILE" \
+              UI4C_ALLOW_HOST_EXEC="1" \
+              UI4C_WORK_DIR="$UI4C_WORK_DIR" \
+              UI4C_SCREENSHOTS="$UI4C_WORK_DIR/screenshots" \
+              UI4C_REPO_DIR="$GITHUB_WORKSPACE" \
+              bash -euo pipefail -c '
+                test "$(id -u)" -ne 0
+                test -x "$UI4C_CHROMIUM_PATH"
+                links="$(ip -o link show up | awk -F": " "{print \$2}" | cut -d@ -f1 | sort)"
+                test "$links" = "lo"
+                routes="$(ip route show)"
+                test -z "$routes"
+                node --input-type=module -e "
+                  import net from \"node:net\";
+                  const s = net.connect({ host: \"1.1.1.1\", port: 443, timeout: 2000 });
+                  await new Promise((resolve, reject) => {
+                    s.once(\"connect\", () => { s.destroy(); reject(new Error(\"Unexpected external connectivity\")); });
+                    s.once(\"timeout\", () => { s.destroy(); reject(new Error(\"Expected immediate ENETUNREACH\")); });
+                    s.once(\"error\", (err) => {
+                      if (err.code === \"ENETUNREACH\") resolve();
+                      else reject(new Error(\"Expected ENETUNREACH, got \" + err.code));
+                    });
+                  });
+                "
+                cd "$UI4C_REPO_DIR/ci"
+                npx playwright test dsh-web-update.spec.mjs --workers=1 --retries=0 --forbid-only --reporter=line,json
+              '
+
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'));
+          const specs = [];
+          function collect(suite) {
+            specs.push(...(suite.specs ?? []));
+            for (const child of suite.suites ?? []) collect(child);
+          }
+          collect({ suites: report.suites });
+          assert.equal(report.stats.skipped, 0);
+          assert.equal(report.stats.unexpected, 0);
+          assert.equal(report.stats.flaky, 0);
+          assert.equal(report.errors.length, 0);
+          assert.equal(specs.length, 5, `Expected 5 UI-4C specs, got ${specs.length}`);
+          for (const spec of specs) {
+            assert.ok(spec.tests.length > 0 && spec.tests.every(test =>
+              test.status === 'expected' && test.results.length === 1 && test.results[0].status === 'passed'
+            ), spec.title);
+          }
+          for (let n = 1; n <= 5; n++) {
+            const prefix = 'C' + String(n).padStart(2, '0') + ' ';
+            assert.ok(specs.some(spec => spec.title.startsWith(prefix)), 'Missing required spec: ' + prefix);
+          }
+          JS
+
+          node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from 'node:fs';
+          import path from 'node:path';
+          const prep = JSON.parse(readFileSync(path.join(process.env.UI4C_WORK_DIR, 'prep-summary.json'), 'utf8'));
+          console.log('### DSH Web Update & Fix (UI-4C)');
+          console.log('');
+          console.log(`- Stage: UI-4C (U09 native update + U10-Web in-use repair)`);
+          console.log(`- Node: ${prep.nodeVersion}`);
+          console.log(`- DSH: ${prep.dshVersion} (${prep.dshCliVersion})`);
+          console.log(`- pnpm: ${prep.pnpmVersion}`);
+          console.log(`- Product package: ${prep.productPackage.name}@${prep.productPackage.version} (local tarball)`);
+          console.log(`- Instances: u09 and u10 (6 registry packages @ 1.0.0 each; A/B/C enabled, D/E/F disabled)`);
+          console.log(`- Isolation: loopback-only netns (lo only, empty routes, ENETUNREACH verified, non-root)`);
+          console.log(`- Environment boundary: Windows desktop restart returns not-desktop on Ubuntu Web runner`);
+          console.log(`- Results: C01–C05 passed (5/5)`);
+          JS
+      - name: Check UI-4C screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '\nUI-4C Screenshots\n\n' >> "$GITHUB_STEP_SUMMARY"
+          for name in C-S01-u09-applied C-S02-u09-popup C-S03-u10-popup-inuse C-S04-u10-fix-steps; do
+            test -s "$UI4C_WORK_DIR/screenshots/$name.png"
+            printf -- '- %s.png\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Upload UI-4C screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-4c-screenshots
+          path: ${{ env.UI4C_WORK_DIR }}/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload UI-4C failure screenshots
+        if: failure() && steps.dsh_web_apply.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-4c-failure-screenshots
+          path: ${{ env.UI4C_WORK_DIR }}/failures/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Cleanup isolated network namespace and temp directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          netns_name="ui4c-netns"
+          netns_list="$(sudo ip netns list)"
+          if echo "$netns_list" | awk '{print $1}' | grep -Fxq "$netns_name" || [[ -e "/run/netns/$netns_name" ]]; then
+            pids="$(sudo ip netns pids "$netns_name")"
+            if [[ -n "$pids" ]]; then
+              echo "$pids" | xargs -r sudo kill -TERM || true
+              for _ in $(seq 1 10); do
+                sleep 0.5
+                pids="$(sudo ip netns pids "$netns_name")"
+                [[ -z "$pids" ]] && break
+              done
+              if [[ -n "$pids" ]]; then
+                echo "$pids" | xargs -r sudo kill -KILL || true
+                sleep 1
+              fi
+            fi
+            remaining="$(sudo ip netns pids "$netns_name")"
+            test -z "$remaining"
+            sudo ip netns del "$netns_name"
+          fi
+
+          test -n "${RUNNER_TEMP:-}"
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
+          [[ "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+          resolved_temp="$(realpath -e "$RUNNER_TEMP")"
+          expected_run_token="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          expected_name="ui-4c-${expected_run_token}"
+          expected_dir="${resolved_temp}/${expected_name}"
+          if [[ -n "${UI4C_WORK_DIR:-}" ]]; then
+            env_resolved="$(realpath -m "$UI4C_WORK_DIR")"
+            if [[ "$env_resolved" != "$expected_dir" ]]; then
+              printf 'Refusing cleanup: UI4C_WORK_DIR mismatch (%q != %q)\n' "$env_resolved" "$expected_dir" >&2
+              exit 1
+            fi
+          fi
+          if [[ -L "$expected_dir" ]]; then
+            printf 'Refusing cleanup: target is a symlink (%q)\n' "$expected_dir" >&2
+            exit 1
+          fi
+          if [[ -e "$expected_dir" ]]; then
+            test -d "$expected_dir"
+            resolved_target="$(realpath -e "$expected_dir")"
+            test "$resolved_target" = "$expected_dir"
+            test "$(dirname "$resolved_target")" = "$resolved_temp"
+            test "$(basename "$resolved_target")" = "$expected_name"
+            test "$(stat -c '%u' "$resolved_target")" = "$(id -u)"
+            marker="$resolved_target/.ui4c-run-id"
+            test -f "$marker"
+            test ! -L "$marker"
+            test "$(cat "$marker")" = "$expected_run_token"
+            for sub in u09 u10; do
+              if [[ -d "$resolved_target/$sub/dsh-home/auto-update" && ! -L "$resolved_target/$sub/dsh-home/auto-update" ]]; then
+                chmod u+rwx -- "$resolved_target/$sub/dsh-home/auto-update" || true
+              fi
+            done
             rm -rf -- "$resolved_target"
           fi

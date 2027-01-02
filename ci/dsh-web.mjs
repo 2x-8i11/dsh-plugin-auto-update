@@ -16,6 +16,40 @@ export const PINNED_DSH_VERSION = '0.4.0-rc.2';
 export const MIN_NODE_VERSION = [24, 22, 3];
 export const PRODUCT_PKG_NAME = '@aaayeaaa-p1ws/dsh-plugin-auto-update';
 
+export const UI4C_U09_INITIAL_CONFIG = {
+  mode: 'startup',
+  dailyAt: '09:30',
+  intervalHours: 6,
+  popupEnabled: true,
+  enabled: false,
+  autoApply: true,
+  cooldownHours: null,
+  updateScope: {
+    mode: 'enabled',
+    includeEnabled: true,
+    excludeEnabled: true,
+    include: ['@dsh-ci-fixture/plugin-c', '@dsh-ci-fixture/plugin-e'],
+    exclude: ['@dsh-ci-fixture/plugin-b', '@dsh-ci-fixture/plugin-f'],
+  },
+};
+
+export const UI4C_U10_INITIAL_CONFIG = {
+  mode: 'startup',
+  dailyAt: '09:30',
+  intervalHours: 6,
+  popupEnabled: true,
+  enabled: false,
+  autoApply: false,
+  cooldownHours: null,
+  updateScope: {
+    mode: 'enabled',
+    includeEnabled: true,
+    excludeEnabled: true,
+    include: ['@dsh-ci-fixture/plugin-c', '@dsh-ci-fixture/plugin-e'],
+    exclude: ['@dsh-ci-fixture/plugin-b', '@dsh-ci-fixture/plugin-f'],
+  },
+};
+
 const SAFE_BASE_ENV_KEYS = ['PATH', 'USER', 'LANG', 'LC_ALL', 'TZ', 'TERM'];
 
 export function assertNodeVersion(versionString = process.versions.node) {
@@ -52,14 +86,19 @@ export function redactSecrets(input, extraSecrets = []) {
     .replace(/(Set-Cookie:\s*)[^\r\n]+/gi, '$1[redacted]');
 }
 
-export function buildIsolatedEnv({ workDir, registryUrl = null, baseEnv = process.env }) {
+export function buildIsolatedEnv({ workDir, registryUrl = null, baseEnv = process.env, toolsDir = null }) {
   const env = {};
   for (const key of SAFE_BASE_ENV_KEYS) {
     if (typeof baseEnv[key] === 'string' && baseEnv[key] !== '') {
       env[key] = baseEnv[key];
     }
   }
-  const toolsBin = path.join(workDir, 'tools', 'node_modules', '.bin');
+  let resolvedToolsDir = path.join(workDir, 'tools');
+  if (toolsDir) {
+    assertHostedCiRunner(toolsDir);
+    resolvedToolsDir = toolsDir;
+  }
+  const toolsBin = path.join(resolvedToolsDir, 'node_modules', '.bin');
   const pnpmHome = path.join(workDir, 'pnpm-home');
   env.PATH = [toolsBin, pnpmHome, env.PATH || '/usr/local/bin:/usr/bin:/bin'].filter(Boolean).join(path.delimiter);
   env.HOME = path.join(workDir, 'home');
@@ -273,7 +312,31 @@ export async function reinstallFixturePlugin({ workDir, packageName, version = '
   return { packageName, version: installedPkg.version, spec };
 }
 
-export async function prepareDshWeb({ workDir, repoDir }) {
+export async function writeIsolatedAutoUpdateConfig({ workDir, config }) {
+  assertHostedCiRunner(workDir);
+  const autoUpdateDir = path.join(workDir, 'dsh-home', 'auto-update');
+  const configPath = path.join(autoUpdateDir, 'config.json');
+  await mkdir(autoUpdateDir, { recursive: true });
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return configPath;
+}
+
+export async function writeIsolatedAutoUpdateState({ workDir, state }) {
+  assertHostedCiRunner(workDir);
+  const autoUpdateDir = path.join(workDir, 'dsh-home', 'auto-update');
+  const statePath = path.join(autoUpdateDir, 'state.json');
+  await mkdir(autoUpdateDir, { recursive: true });
+  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  return statePath;
+}
+
+export async function prepareDshWeb({
+  workDir,
+  repoDir,
+  toolsDir = null,
+  packsDir = null,
+  initialConfig = INITIAL_ALLOWLIST_CONFIG,
+}) {
   assertHostedCiRunner(workDir);
   const nodeVersion = assertNodeVersion();
   await ensureDirs(workDir);
@@ -281,23 +344,41 @@ export async function prepareDshWeb({ workDir, repoDir }) {
   const dshHome = path.join(workDir, 'dsh-home');
   const profileDir = path.join(dshHome, 'profiles', 'web');
   const configPath = path.join(dshHome, 'auto-update', 'config.json');
-  const toolsDir = path.join(workDir, 'tools');
-  const packsDir = path.join(workDir, 'packs');
-  const dshBin = path.join(toolsDir, 'node_modules', '.bin', 'dsh');
-  const env = buildIsolatedEnv({ workDir });
+  const resolvedToolsDir = toolsDir || path.join(workDir, 'tools');
+  const resolvedPacksDir = packsDir || path.join(workDir, 'packs');
+  if (toolsDir) {
+    assertHostedCiRunner(toolsDir);
+    await mkdir(resolvedToolsDir, { recursive: true });
+  }
+  if (packsDir) {
+    assertHostedCiRunner(packsDir);
+    await mkdir(resolvedPacksDir, { recursive: true });
+  }
+  const dshBin = path.join(resolvedToolsDir, 'node_modules', '.bin', 'dsh');
+  const env = buildIsolatedEnv({ workDir, toolsDir: resolvedToolsDir });
 
   // Pre-write safe config BEFORE first plugin load so no background check/install runs.
-  await writeFile(configPath, `${JSON.stringify(INITIAL_ALLOWLIST_CONFIG, null, 2)}\n`, 'utf8');
+  await writeFile(configPath, `${JSON.stringify(initialConfig, null, 2)}\n`, 'utf8');
 
-  // Install pinned official DSH CLI into isolated tools directory.
-  await runCommand('npm', ['init', '-y'], { cwd: toolsDir, env, timeoutMs: 60000 });
-  await runCommand(
-    'npm',
-    ['install', '--no-audit', '--no-fund', '--save-exact', `@deepseek-ai/dsh@${PINNED_DSH_VERSION}`],
-    { cwd: toolsDir, env, timeoutMs: 300000 },
-  );
-
-  const dshPkg = await readJsonFile(path.join(toolsDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'));
+  // Install pinned official DSH CLI into isolated tools directory (reuse when already installed at exact version).
+  let dshPkg = null;
+  try {
+    const existingPkg = await readJsonFile(path.join(resolvedToolsDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'));
+    if (existingPkg && existingPkg.version === PINNED_DSH_VERSION) {
+      dshPkg = existingPkg;
+    }
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
+  if (!dshPkg) {
+    await runCommand('npm', ['init', '-y'], { cwd: resolvedToolsDir, env, timeoutMs: 60000 });
+    await runCommand(
+      'npm',
+      ['install', '--no-audit', '--no-fund', '--save-exact', `@deepseek-ai/dsh@${PINNED_DSH_VERSION}`],
+      { cwd: resolvedToolsDir, env, timeoutMs: 300000 },
+    );
+    dshPkg = await readJsonFile(path.join(resolvedToolsDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'));
+  }
   if (dshPkg.version !== PINNED_DSH_VERSION) {
     throw new Error(`Expected @deepseek-ai/dsh@${PINNED_DSH_VERSION}, got ${dshPkg.version}`);
   }
@@ -305,15 +386,15 @@ export async function prepareDshWeb({ workDir, repoDir }) {
   // Ensure pnpm is available in the isolated environment.
   let pnpmVersion = null;
   try {
-    const res = await runCommand('pnpm', ['--version'], { cwd: toolsDir, env, timeoutMs: 30000 });
+    const res = await runCommand('pnpm', ['--version'], { cwd: resolvedToolsDir, env, timeoutMs: 30000 });
     pnpmVersion = res.stdout.trim();
   } catch {
     await runCommand('npm', ['install', '--no-audit', '--no-fund', '--save-exact', 'pnpm'], {
-      cwd: toolsDir,
+      cwd: resolvedToolsDir,
       env,
       timeoutMs: 120000,
     });
-    const res = await runCommand('pnpm', ['--version'], { cwd: toolsDir, env, timeoutMs: 30000 });
+    const res = await runCommand('pnpm', ['--version'], { cwd: resolvedToolsDir, env, timeoutMs: 30000 });
     pnpmVersion = res.stdout.trim();
   }
 
@@ -335,19 +416,39 @@ export async function prepareDshWeb({ workDir, repoDir }) {
   }
   const pluginUninstallCommand = parsePluginUninstallSubcommand(pluginHelp);
 
-  // Pack the product from the current checkout and verify contents.
+  // Pack the product from the current checkout (reuse existing single matching tarball when provided) and verify contents.
   const repoPkg = await readJsonFile(path.join(repoDir, 'package.json'));
-  const packRes = await runCommand('npm', ['pack', '--pack-destination', packsDir], {
-    cwd: repoDir,
-    env,
-    timeoutMs: 60000,
-  });
-  const packedFiles = await readdir(packsDir);
-  const tgzName = packRes.stdout.trim().split(/\r?\n/).pop() || packedFiles.find((f) => f.endsWith('.tgz'));
-  if (!tgzName || !tgzName.endsWith('.tgz')) {
-    throw new Error(`Failed to locate packed product tarball in ${packsDir}`);
+  const existingTarballs = (await readdir(resolvedPacksDir)).filter((f) => f.endsWith('.tgz'));
+  let tgzName = null;
+  if (existingTarballs.length === 1) {
+    const candidatePath = path.join(resolvedPacksDir, existingTarballs[0]);
+    try {
+      const candidatePkgRaw = (await runCommand('tar', ['-xOf', candidatePath, 'package/package.json'], {
+        cwd: workDir,
+        env,
+        timeoutMs: 30000,
+      })).stdout;
+      const candidatePkg = JSON.parse(candidatePkgRaw);
+      if (candidatePkg.name === PRODUCT_PKG_NAME && candidatePkg.version === repoPkg.version) {
+        tgzName = existingTarballs[0];
+      }
+    } catch {
+      tgzName = null;
+    }
   }
-  const tarballPath = path.join(packsDir, tgzName);
+  if (!tgzName) {
+    const packRes = await runCommand('npm', ['pack', '--pack-destination', resolvedPacksDir], {
+      cwd: repoDir,
+      env,
+      timeoutMs: 60000,
+    });
+    const packedFiles = await readdir(resolvedPacksDir);
+    tgzName = packRes.stdout.trim().split(/\r?\n/).pop() || packedFiles.find((f) => f.endsWith('.tgz'));
+  }
+  if (!tgzName || !tgzName.endsWith('.tgz')) {
+    throw new Error(`Failed to locate packed product tarball in ${resolvedPacksDir}`);
+  }
+  const tarballPath = path.join(resolvedPacksDir, tgzName);
   const tarList = (await runCommand('tar', ['-tzf', tarballPath], { cwd: workDir, env, timeoutMs: 30000 })).stdout
     .split(/\r?\n/)
     .filter(Boolean);
@@ -459,6 +560,8 @@ export async function prepareDshWeb({ workDir, repoDir }) {
     profileDir,
     dshHome,
     configPath,
+    toolsDir: resolvedToolsDir,
+    packsDir: resolvedPacksDir,
     fixtureSpecs,
     installedFixtureVersions,
     prepTarballDownloads,
@@ -469,7 +572,55 @@ export async function prepareDshWeb({ workDir, repoDir }) {
   return summary;
 }
 
-export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onSpawn = null }) {
+export async function prepareUi4c({ workDir, repoDir }) {
+  assertHostedCiRunner(workDir);
+  if (!repoDir || !path.isAbsolute(repoDir)) {
+    throw new Error('Refusing prepare-ui4c: UI4C_REPO_DIR must be an absolute path.');
+  }
+  const sharedToolsDir = path.join(workDir, 'tools');
+  const sharedPacksDir = path.join(workDir, 'packs');
+  const u09Dir = path.join(workDir, 'u09');
+  const u10Dir = path.join(workDir, 'u10');
+  await mkdir(sharedToolsDir, { recursive: true });
+  await mkdir(sharedPacksDir, { recursive: true });
+  await mkdir(u09Dir, { recursive: true });
+  await mkdir(u10Dir, { recursive: true });
+
+  const u09Summary = await prepareDshWeb({
+    workDir: u09Dir,
+    repoDir,
+    toolsDir: sharedToolsDir,
+    packsDir: sharedPacksDir,
+    initialConfig: UI4C_U09_INITIAL_CONFIG,
+  });
+  const u10Summary = await prepareDshWeb({
+    workDir: u10Dir,
+    repoDir,
+    toolsDir: sharedToolsDir,
+    packsDir: sharedPacksDir,
+    initialConfig: UI4C_U10_INITIAL_CONFIG,
+  });
+
+  const summary = {
+    stage: 'UI-4C',
+    nodeVersion: u09Summary.nodeVersion,
+    dshVersion: u09Summary.dshVersion,
+    dshCliVersion: u09Summary.dshCliVersion,
+    pnpmVersion: u09Summary.pnpmVersion,
+    pluginUninstallCommand: u09Summary.pluginUninstallCommand,
+    productPackage: u09Summary.productPackage,
+    toolsDir: sharedToolsDir,
+    packsDir: sharedPacksDir,
+    u09Dir,
+    u10Dir,
+    u09SummaryPath: path.join(u09Dir, 'prep-summary.json'),
+    u10SummaryPath: path.join(u10Dir, 'prep-summary.json'),
+  };
+  await writeFile(path.join(workDir, 'prep-summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  return summary;
+}
+
+export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onSpawn = null, toolsDir = null }) {
   assertHostedCiRunner(workDir);
   if (!registryUrl || !registryUrl.startsWith('http://127.0.0.1:')) {
     throw new Error('Verification registryUrl must bind to http://127.0.0.1.');
@@ -481,11 +632,27 @@ export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onS
   const dshHome = path.join(workDir, 'dsh-home');
   const profileDir = path.join(dshHome, 'profiles', 'web');
   const configPath = path.join(dshHome, 'auto-update', 'config.json');
+  const statePath = path.join(dshHome, 'auto-update', 'state.json');
   const logPath = path.join(dshHome, 'auto-update', 'log.ndjson');
   const prepSummaryPath = path.join(workDir, 'prep-summary.json');
   const pidPath = path.join(workDir, 'dsh-web.pid');
-  const dshBin = path.join(workDir, 'tools', 'node_modules', '.bin', 'dsh');
-  const env = buildIsolatedEnv({ workDir, registryUrl });
+  let resolvedToolsDir = path.join(workDir, 'tools');
+  if (toolsDir) {
+    assertHostedCiRunner(toolsDir);
+    resolvedToolsDir = toolsDir;
+  } else {
+    try {
+      const prepSummary = await readJsonFile(prepSummaryPath);
+      if (prepSummary && typeof prepSummary.toolsDir === 'string' && prepSummary.toolsDir) {
+        assertHostedCiRunner(prepSummary.toolsDir);
+        resolvedToolsDir = prepSummary.toolsDir;
+      }
+    } catch {
+      /* fall back to default workDir/tools */
+    }
+  }
+  const dshBin = path.join(resolvedToolsDir, 'node_modules', '.bin', 'dsh');
+  const env = buildIsolatedEnv({ workDir, registryUrl, toolsDir: resolvedToolsDir });
 
   const child = spawn(dshBin, ['web', '--host', '127.0.0.1', '--port', String(port), '--no-open'], {
     cwd: workDir,
@@ -730,6 +897,14 @@ export async function startDshWeb({ workDir, registryUrl, timeoutMs = 90000, onS
     async readDiskConfig() {
       return readJsonFile(configPath);
     },
+    async readDiskState() {
+      try {
+        return await readJsonFile(statePath);
+      } catch (error) {
+        if (error && error.code === 'ENOENT') return null;
+        throw error;
+      }
+    },
     async readDiskProfileState() {
       const pkg = await readJsonFile(path.join(profileDir, 'package.json'));
       const bundles = Array.isArray(pkg?.dsh?.profile?.bundles) ? pkg.dsh.profile.bundles : [];
@@ -783,14 +958,23 @@ const isDirectEntry =
 
 if (isDirectEntry) {
   const mode = process.argv[2];
-  if (mode !== 'prepare') {
-    throw new Error(`Unsupported command: ${String(mode)}. Expected "prepare".`);
+  if (mode === 'prepare') {
+    const workDir = process.env.UI4B_WORK_DIR;
+    const repoDir = process.env.UI4B_REPO_DIR;
+    if (!repoDir || !path.isAbsolute(repoDir)) {
+      throw new Error('Refusing prepare: UI4B_REPO_DIR must be an absolute path.');
+    }
+    const summary = await prepareDshWeb({ workDir, repoDir });
+    console.log(JSON.stringify(summary, null, 2));
+  } else if (mode === 'prepare-ui4c') {
+    const workDir = process.env.UI4C_WORK_DIR;
+    const repoDir = process.env.UI4C_REPO_DIR;
+    if (!repoDir || !path.isAbsolute(repoDir)) {
+      throw new Error('Refusing prepare-ui4c: UI4C_REPO_DIR must be an absolute path.');
+    }
+    const summary = await prepareUi4c({ workDir, repoDir });
+    console.log(JSON.stringify(summary, null, 2));
+  } else {
+    throw new Error(`Unsupported command: ${String(mode)}. Expected "prepare" or "prepare-ui4c".`);
   }
-  const workDir = process.env.UI4B_WORK_DIR;
-  const repoDir = process.env.UI4B_REPO_DIR;
-  if (!repoDir || !path.isAbsolute(repoDir)) {
-    throw new Error('Refusing prepare: UI4B_REPO_DIR must be an absolute path.');
-  }
-  const summary = await prepareDshWeb({ workDir, repoDir });
-  console.log(JSON.stringify(summary, null, 2));
 }

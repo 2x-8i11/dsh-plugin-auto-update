@@ -83,8 +83,8 @@ export function assertHostedCiRunner(workDir) {
   if (process.env.RUNNER_OS !== 'Linux') {
     throw new Error('Refusing host execution: RUNNER_OS must be "Linux".');
   }
-  if (process.env.UI4B_ALLOW_HOST_EXEC !== '1') {
-    throw new Error('Refusing host execution: UI4B_ALLOW_HOST_EXEC must be "1".');
+  if (process.env.UI4B_ALLOW_HOST_EXEC !== '1' && process.env.UI4C_ALLOW_HOST_EXEC !== '1') {
+    throw new Error('Refusing host execution: UI4B_ALLOW_HOST_EXEC or UI4C_ALLOW_HOST_EXEC must be "1".');
   }
   const runnerTemp = process.env.RUNNER_TEMP;
   if (!runnerTemp || !path.isAbsolute(runnerTemp)) {
@@ -254,6 +254,8 @@ export async function createFixtureRegistry({
   phase = 'quiet',
   allowTarball100 = false,
   allowedTarball100Packages = null,
+  allowTarball110 = false,
+  allowedTarball110Packages = null,
 } = {}) {
   assertHostedCiRunner(workDir);
   if (host !== '127.0.0.1') {
@@ -263,6 +265,8 @@ export async function createFixtureRegistry({
   let currentPhase = phase;
   let currentAllowTarball100 = Boolean(allowTarball100);
   let currentAllowedTarball100Packages = allowedTarball100Packages ? new Set(allowedTarball100Packages) : null;
+  let currentAllowTarball110 = Boolean(allowTarball110);
+  let currentAllowedTarball110Packages = allowedTarball110Packages ? new Set(allowedTarball110Packages) : null;
   const records = [];
   const pkgByName = new Map();
   const pkgByShortId = new Map();
@@ -323,6 +327,35 @@ export async function createFixtureRegistry({
         return;
       }
       if (version === pkg.updateVersion) {
+        if (!currentAllowTarball110) {
+          records.push({
+            at,
+            phase: currentPhase,
+            kind: 'tarball-download',
+            method,
+            pathname,
+            packageName: pkg.name,
+            version,
+            violation: 'tarball-1.1.0-forbidden',
+          });
+          sendJson(res, 403, { error: 'Downloading fixture version 1.1.0 is forbidden' }, method);
+          return;
+        }
+        if (currentAllowedTarball110Packages && !currentAllowedTarball110Packages.has(pkg.name)) {
+          records.push({
+            at,
+            phase: currentPhase,
+            kind: 'tarball-download',
+            method,
+            pathname,
+            packageName: pkg.name,
+            version,
+            violation: 'tarball-1.1.0-unexpected-package',
+          });
+          sendJson(res, 403, { error: `Downloading fixture ${pkg.name}@${version} is forbidden in phase ${currentPhase}` }, method);
+          return;
+        }
+        const tgz = tarballs110.get(shortId).tgz;
         records.push({
           at,
           phase: currentPhase,
@@ -331,9 +364,13 @@ export async function createFixtureRegistry({
           pathname,
           packageName: pkg.name,
           version,
-          violation: 'tarball-1.1.0-forbidden',
         });
-        sendJson(res, 403, { error: 'Downloading fixture version 1.1.0 is forbidden' }, method);
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': tgz.length,
+          'cache-control': 'no-store',
+        });
+        res.end(method === 'HEAD' ? undefined : tgz);
         return;
       }
       if (version === pkg.installedVersion) {
@@ -446,6 +483,16 @@ export async function createFixtureRegistry({
           : null;
       } else if (options.allowTarball100 === false) {
         currentAllowedTarball100Packages = null;
+      }
+      if (typeof options.allowTarball110 === 'boolean') {
+        currentAllowTarball110 = options.allowTarball110;
+      }
+      if (options.allowedTarball110Packages !== undefined) {
+        currentAllowedTarball110Packages = options.allowedTarball110Packages
+          ? new Set(options.allowedTarball110Packages)
+          : null;
+      } else if (options.allowTarball110 === false) {
+        currentAllowedTarball110Packages = null;
       }
     },
     getRecords(targetPhase) {
