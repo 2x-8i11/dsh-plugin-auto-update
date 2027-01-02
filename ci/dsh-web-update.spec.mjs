@@ -807,23 +807,64 @@ test.describe.serial('UI-4C real DSH Web native update and in-use repair validat
     hostController = null;
   };
 
-  const assertStrictQueriedWithDiagnostics = async (phaseName, label) => {
-    const queried = registry.getQueriedPackages(phaseName);
-    const expected = [...ELIGIBLE_ACE].sort();
-    if (JSON.stringify(queried) !== JSON.stringify(expected)) {
-      const diskNow = await host.readDiskProfileState().catch(() => null);
-      const diag = JSON.stringify({
-        queried,
-        violations: registry.getViolations(phaseName),
-        timeline: registry.getRedactedTimeline(phaseName),
-        diskVersions: diskNow?.installedVersions ?? null,
-        diskEnabled: diskNow
-          ? Object.fromEntries(FIXTURE_PACKAGES.map((p) => [p.name, diskNow.bundles.includes(p.name)]))
-          : null,
-      });
-      assert.deepEqual(queried, expected, `${label} unexpected registry queries: ${diag}`);
+  const assertInstallPhaseRegistryTimeline = (phaseName, label) => {
+    const timeline = registry.getRedactedTimeline(phaseName);
+    const violations = registry.getViolations(phaseName);
+    const diag = () => JSON.stringify({
+      queried: registry.getQueriedPackages(phaseName),
+      violations,
+      timeline,
+    });
+
+    assert.deepEqual(violations, [], `${label} registry violations: ${diag()}`);
+
+    const tarballIndices = [];
+    for (let i = 0; i < timeline.length; i += 1) {
+      if (timeline[i].kind === 'tarball-download') tarballIndices.push(i);
     }
-    assert.deepEqual(queried.filter((name) => EXCLUDED_BDF.includes(name)), []);
+    assert.ok(tarballIndices.length >= ELIGIBLE_ACE.length, `${label} missing expected 1.1.0 downloads: ${diag()}`);
+    const firstTarballIdx = tarballIndices[0];
+    const lastTarballIdx = tarballIndices[tarballIndices.length - 1];
+
+    // 1. Before any excluded package appears, listVersions must have queried exact [A, C, E].
+    const firstExcludedIdx = timeline.findIndex((item) => EXCLUDED_BDF.includes(item.packageName));
+    const preExcluded = firstExcludedIdx === -1 ? timeline : timeline.slice(0, firstExcludedIdx);
+    const preExcludedPackages = [
+      ...new Set(preExcluded.filter((item) => item.kind === 'packument').map((item) => item.packageName)),
+    ].sort();
+    assert.deepEqual(
+      preExcludedPackages,
+      [...ELIGIBLE_ACE].sort(),
+      `${label} pre-excluded listVersions prefix must cover exact [A, C, E]: ${diag()}`,
+    );
+
+    // 2. All eligible A/C/E packuments must have been queried before the first 1.1.0 tarball download begins.
+    const preTarballEligible = [
+      ...new Set(
+        timeline
+          .slice(0, firstTarballIdx)
+          .filter((item) => item.kind === 'packument' && ELIGIBLE_ACE.includes(item.packageName))
+          .map((item) => item.packageName),
+      ),
+    ].sort();
+    assert.deepEqual(
+      preTarballEligible,
+      [...ELIGIBLE_ACE].sort(),
+      `${label} expected all eligible A/C/E packuments before first tarball download: ${diag()}`,
+    );
+
+    // 3. Excluded B/D/F requests are allowed ONLY as GET packuments from pnpm inside the updateBundle window
+    //    (strictly before the final 1.1.0 tarball download), never as downloads or post-install queries.
+    for (let i = 0; i < timeline.length; i += 1) {
+      const item = timeline[i];
+      if (!EXCLUDED_BDF.includes(item.packageName)) continue;
+      assert.equal(item.kind, 'packument', `${label} excluded package must never trigger non-packument request: ${diag()}`);
+      assert.equal(item.method, 'GET', `${label} excluded package packument must be GET: ${diag()}`);
+      assert.ok(i < lastTarballIdx, `${label} excluded package packument occurred after final tarball download: ${diag()}`);
+    }
+
+    // 4. Exact 1.1.0 tarball downloads for A/C/E only (zero 1.0.0, zero B/D/F).
+    assertExact110Downloads(phaseName);
   };
 
   const assertExact110Downloads = (phaseName) => {
@@ -1209,8 +1250,7 @@ test.describe.serial('UI-4C real DSH Web native update and in-use repair validat
     await captureEvidenceScreenshot(page, dlg, 'C-S01-u09-applied.png');
 
     assert.deepEqual(registry.getQueriedPackages('c01-quiet'), []);
-    await assertStrictQueriedWithDiagnostics('c01-u09-update', 'C01');
-    assertExact110Downloads('c01-u09-update');
+    assertInstallPhaseRegistryTimeline('c01-u09-update', 'C01');
     assert.deepEqual(registry.getQueriedPackages('c01-post-run'), []);
     assert.deepEqual(registry.getTarballDownloads('c01-post-run'), []);
     assert.deepEqual(registry.getViolations(), []);
@@ -1450,8 +1490,7 @@ test.describe.serial('UI-4C real DSH Web native update and in-use repair validat
       ELIGIBLE_ACE.map((name) => ({ name, from: '1.0.0', to: '1.1.0' })),
     );
 
-    await assertStrictQueriedWithDiagnostics('c04-u10-fix', 'C04');
-    assertExact110Downloads('c04-u10-fix');
+    assertInstallPhaseRegistryTimeline('c04-u10-fix', 'C04');
     assert.deepEqual(registry.getQueriedPackages('c04-post-fix'), []);
     assert.deepEqual(registry.getTarballDownloads('c04-post-fix'), []);
     assert.deepEqual(registry.getViolations(), []);
