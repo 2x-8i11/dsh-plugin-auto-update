@@ -1414,3 +1414,464 @@ test('G2-R03A concurrent cooldown save during fix is not overwritten by stale sn
   // 确认锁已释放。
   assert.equal((await request('POST', 'run')).body.ok, true);
 });
+
+// ------------------------------------------------------------ PR 审阅修复回归测试（R01、R02）
+
+for (const [label, rawContent, isDir] of [
+  ['truncated JSON', '{"enabled":false,"autoApply":false,"updateScope":{', false],
+  ['empty file', '', false],
+  ['array root', '[]', false],
+  ['null root', 'null', false],
+  ['read error (EISDIR)', null, true],
+]) {
+  test(`T-R01-A post-load disk corruption pauses updates and refuses overwrite: ${label}`, async (t) => {
+    const entries = [{ name: eligible, enabled: true }, { name: excluded, enabled: true }];
+    const { pm, queried, installed } = nativeHost(entries);
+    const toggled = [];
+    pm.setBundleEnabled = async (name, enabled) => {
+      toggled.push([name, enabled]);
+      return { application: 'applied', changed: true };
+    };
+    const { request, settings } = await startHost(t, { updateScope: defaultScope }, {
+      pm,
+      previous: { failed: [{ name: eligible, inUse: true }] },
+    });
+
+    const initialStatus = await request('GET', 'status');
+    assert.equal(initialStatus.status, 200);
+    assert.deepEqual(initialStatus.body.config?.updateScope, defaultScope);
+
+    if (isDir) {
+      await rm(settings, { force: true });
+      await mkdir(settings);
+    } else {
+      await writeFile(settings, rawContent, 'utf8');
+    }
+
+    const brokenStatus = await request('GET', 'status');
+    assert.equal(brokenStatus.status, 500);
+    assert.equal(brokenStatus.body.ok, false);
+
+    const runReply = await request('POST', 'run');
+    assert.equal(runReply.body.ok, false);
+    assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+    const fixStart = await request('POST', 'fix');
+    assert.equal(fixStart.status, 200);
+    assert.equal(fixStart.body.started, true);
+    await waitFor(`T-R01-A fix failure log (${label})`, async () => {
+      const { body } = await request('GET', 'log');
+      return body.entries.some(entry => entry.event === 'fix-failed');
+    });
+    assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+    const saveReply = await request('POST', 'config', { updateScope: defaultScope });
+    assert.equal(saveReply.status, 500);
+    assert.equal(saveReply.body.ok, false);
+    if (!isDir) {
+      assert.equal(await readFile(settings, 'utf8'), rawContent);
+    }
+
+    if (isDir) {
+      await rm(settings, { recursive: true, force: true });
+    }
+    await writeFile(settings, JSON.stringify({ updateScope: restricted }), 'utf8');
+    const recoveredStatus = await request('GET', 'status');
+    assert.equal(recoveredStatus.status, 200);
+    assert.deepEqual(recoveredStatus.body.config?.updateScope, restricted);
+
+    const recoveredRun = await request('POST', 'run');
+    assert.equal(recoveredRun.body.ok, true);
+    assert.deepEqual([queried, installed, toggled], [[eligible], [eligible], []]);
+  });
+}
+
+test('T-R01-A post-load scope-only corruption recovers while preserving settings and rolling back on failure', async (t) => {
+  const entries = [{ name: eligible, enabled: true }, { name: excluded, enabled: true }];
+  const { pm, queried, installed } = nativeHost(entries);
+  const toggled = [];
+  pm.setBundleEnabled = async (name, enabled) => {
+    toggled.push([name, enabled]);
+    return { application: 'applied', changed: true };
+  };
+  const initialConfig = {
+    mode: 'daily',
+    dailyAt: '08:15',
+    intervalHours: 12,
+    popupEnabled: false,
+    enabled: false,
+    autoApply: false,
+    cooldownHours: 6,
+    updateScope: defaultScope,
+  };
+  const { request, settings, profile } = await startHost(t, initialConfig, {
+    pm,
+    previous: { failed: [{ name: eligible, inUse: true }] },
+  });
+
+  const initialStatus = await request('GET', 'status');
+  assert.equal(initialStatus.status, 200);
+  assert.deepEqual(initialStatus.body.config?.updateScope, defaultScope);
+
+  const brokenRaw = JSON.stringify({ ...initialConfig, updateScope: { mode: 'invalid' } });
+  await writeFile(settings, brokenRaw, 'utf8');
+
+  const brokenStatus = await request('GET', 'status');
+  assert.equal(brokenStatus.status, 500);
+  assert.equal(brokenStatus.body.ok, false);
+
+  const pausedRun = await request('POST', 'run');
+  assert.equal(pausedRun.body.ok, false);
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+  const fixStart = await request('POST', 'fix');
+  assert.equal(fixStart.status, 200);
+  assert.equal(fixStart.body.started, true);
+  await waitFor('T-R01-A scope-only fix failure log', async () => {
+    const { body } = await request('GET', 'log');
+    return body.entries.some(entry => entry.event === 'fix-failed');
+  });
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+  for (const [label, patch] of [
+    ['patch without updateScope', { enabled: true }],
+    ['allowlist missing include', { updateScope: { mode: 'allowlist' } }],
+    ['missing mode', { updateScope: { include: [eligible] } }],
+  ]) {
+    const reply = await request('POST', 'config', patch);
+    assert.equal(reply.status, 400, label);
+    assert.match(reply.body.error || '', scopeDiagnostic, label);
+    assert.equal(await readFile(settings, 'utf8'), brokenRaw, label);
+  }
+
+  // 无 profile 文件时，写入失败必须回滚原损坏文件。
+  const failSave = await request('POST', 'config', { updateScope: restricted });
+  assert.equal(failSave.status, 500);
+  assert.equal(await readFile(settings, 'utf8'), brokenRaw);
+  const stillPaused = await request('POST', 'run');
+  assert.equal(stillPaused.body.ok, false);
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+  const yaml = 'packages:\n  - plugins/*\nminimumReleaseAge: 360\n';
+  await writeFile(profile, yaml, 'utf8');
+  const recovered = await request('POST', 'config', { updateScope: restricted });
+  const expected = { ...initialConfig, updateScope: restricted };
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.config, expected);
+  assert.deepEqual(await readConfigFile(settings), expected);
+  assert.equal(await readFile(profile, 'utf8'), yaml);
+
+  const recoveredStatus = await request('GET', 'status');
+  assert.equal(recoveredStatus.status, 200);
+  assert.deepEqual(recoveredStatus.body.config, expected);
+
+  const afterRun = await request('POST', 'run');
+  assert.equal(afterRun.body.ok, true);
+  assert.deepEqual([queried, installed, toggled], [[eligible], [], []]);
+});
+
+test('T-R01-B external valid narrowing after loading all limits next run and partial save', async (t) => {
+  const { pm, queried, installed } = nativeHost([
+    { name: eligible, enabled: true },
+    { name: excluded, enabled: true },
+  ]);
+  const { request, settings } = await startHost(t, { updateScope: defaultScope, autoApply: true }, { pm });
+
+  const initialStatus = await request('GET', 'status');
+  assert.equal(initialStatus.status, 200);
+  assert.deepEqual(initialStatus.body.config?.updateScope, defaultScope);
+
+  await writeFile(settings, JSON.stringify({ ...CONFIG_DEFAULTS, autoApply: true, updateScope: restricted }), 'utf8');
+
+  const narrowedStatus = await request('GET', 'status');
+  assert.equal(narrowedStatus.status, 200);
+  assert.deepEqual(narrowedStatus.body.config?.updateScope, restricted);
+
+  const narrowedRun = await request('POST', 'run');
+  assert.equal(narrowedRun.body.ok, true);
+  assert.deepEqual([queried, installed], [[eligible], [eligible]]);
+  assert.deepEqual(narrowedRun.body.result?.scope, { mode: 'allowlist', eligible: 1, excluded: 1 });
+
+  const partialSave = await request('POST', 'config', { autoApply: false });
+  assert.equal(partialSave.status, 200);
+  assert.equal(partialSave.body.config?.autoApply, false);
+  assert.deepEqual(partialSave.body.config?.updateScope, restricted);
+  assert.deepEqual((await readConfigFile(settings))?.updateScope, restricted);
+
+  queried.length = 0;
+  installed.length = 0;
+  const checkOnlyRun = await request('POST', 'run');
+  assert.equal(checkOnlyRun.body.ok, true);
+  assert.deepEqual([queried, installed], [[eligible], []]);
+});
+
+for (const [label, badValue] of [
+  ['null', null],
+  ['object', { bundles: [] }],
+  ['string', 'bad-list'],
+  ['undefined', undefined],
+]) {
+  test(`T-R02-A non-array listBundles during check fails visibly: ${label}`, async (t) => {
+    const { pm, queried, installed } = nativeHost([{ name: eligible, enabled: true }]);
+    const origList = pm.listBundles;
+    let returnBad = true;
+    pm.listBundles = async (opts) => (returnBad ? badValue : origList(opts));
+    const toggled = [];
+    pm.setBundleEnabled = async (name, enabled) => {
+      toggled.push([name, enabled]);
+      return { application: 'applied', changed: true };
+    };
+    const { request } = await startHost(t, { updateScope: defaultScope }, { pm });
+
+    const runReply = await request('POST', 'run');
+    assert.equal(runReply.body.ok, false);
+    assert.match(runReply.body.error || '', /非数组/);
+    assert.match(runReply.body.result?.note || '', /非数组/);
+    assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+    const status = await request('GET', 'status');
+    assert.equal(status.body.state?.lastDay, null);
+    const logs = (await request('GET', 'log')).body.entries;
+    assert.ok(logs.some(entry => entry.event === 'check-failed' && /非数组/.test(entry.message || '')));
+
+    returnBad = false;
+    const recoveredRun = await request('POST', 'run');
+    assert.equal(recoveredRun.body.ok, true);
+    assert.deepEqual([queried, installed], [[eligible], [eligible]]);
+  });
+}
+
+for (const [label, badValue] of [
+  ['null', null],
+  ['object', { bundles: [] }],
+]) {
+  test(`T-R02-A non-array listBundles during fix prepare fails without disabling: ${label}`, async (t) => {
+    const entries = [{ name: busy, enabled: true }, { name: other, enabled: true }];
+    const { pm, queried, installed } = nativeHost(entries);
+    const origList = pm.listBundles;
+    let callCount = 0;
+    pm.listBundles = async (opts) => {
+      callCount += 1;
+      return callCount === 1 ? badValue : origList(opts);
+    };
+    const toggled = [];
+    pm.setBundleEnabled = async (name, enabled) => {
+      toggled.push([name, enabled]);
+      const entry = entries.find(item => item.name === name);
+      if (entry) entry.enabled = enabled;
+      return { application: 'applied', changed: true };
+    };
+    const { request } = await startHost(t, { updateScope: defaultScope }, {
+      pm,
+      previous: { failed: [{ name: busy, inUse: true }] },
+    });
+
+    const start = await request('POST', 'fix');
+    assert.deepEqual([start.status, start.body.started], [200, true]);
+    const status = await waitFor(`T-R02-A fix prepare completion (${label})`, async () => {
+      const { body } = await request('GET', 'status');
+      return body.fix?.done && !body.fix.running && body;
+    });
+    assert.match(status.fix.error || '', /非数组/);
+    assert.deepEqual(status.fix.steps, []);
+    assert.deepEqual([toggled, queried, installed], [[], [], []]);
+    assert.deepEqual(Object.fromEntries(entries.map(({ name, enabled }) => [name, enabled])), {
+      [busy]: true,
+      [other]: true,
+    });
+    assert.equal(status.state?.lastDay, null);
+    const logs = (await request('GET', 'log')).body.entries;
+    assert.ok(logs.some(entry => entry.event === 'fix-failed' && /非数组/.test(entry.message || '')));
+
+    const nextRun = await request('POST', 'run');
+    assert.equal(nextRun.body.ok, true);
+    assert.deepEqual([...queried].sort(), [busy, other].sort());
+    assert.deepEqual([...installed].sort(), [busy, other].sort());
+  });
+}
+
+for (const [label, badValue] of [
+  ['null', null],
+  ['object', { bundles: [] }],
+]) {
+  test(`T-R02-A non-array listBundles during fix post-disable rerun restores bundle and releases lock: ${label}`, async (t) => {
+    const entries = [
+      { name: busy, enabled: true },
+      { name: other, enabled: true },
+      { name: inactive, enabled: false },
+    ];
+    const { pm, queried, installed } = nativeHost(entries);
+    const origList = pm.listBundles;
+    let callCount = 0;
+    pm.listBundles = async (opts) => {
+      callCount += 1;
+      return callCount === 2 ? badValue : origList(opts);
+    };
+    const toggled = [];
+    pm.setBundleEnabled = async (name, enabled) => {
+      toggled.push([name, enabled]);
+      const entry = entries.find(item => item.name === name);
+      if (entry) entry.enabled = enabled;
+      return { application: 'applied', changed: true };
+    };
+    const { request } = await startHost(t, { updateScope: { ...defaultScope, mode: 'enabled' } }, {
+      pm,
+      previous: { failed: [{ name: busy, inUse: true }] },
+    });
+
+    const start = await request('POST', 'fix');
+    assert.deepEqual([start.status, start.body.started], [200, true]);
+    const status = await waitFor(`T-R02-A fix rerun completion (${label})`, async () => {
+      const { body } = await request('GET', 'status');
+      return body.fix?.done && !body.fix.running && body;
+    });
+    assert.match(status.fix.error || '', /非数组/);
+    const disableStep = status.fix.steps.find(step => step.step === 'disable' && step.name === busy);
+    const updateStep = status.fix.steps.find(step => step.step === 'update');
+    const restoreStep = status.fix.steps.find(step => step.step === 'restore' && step.name === busy);
+    assert.equal(disableStep?.ok, true);
+    assert.equal(updateStep?.ok, false);
+    assert.match(updateStep?.error || '', /非数组/);
+    assert.equal(restoreStep?.ok, true);
+    assert.deepEqual(toggled, [[busy, false], [busy, true]]);
+    assert.deepEqual(Object.fromEntries(entries.map(({ name, enabled }) => [name, enabled])), {
+      [busy]: true,
+      [other]: true,
+      [inactive]: false,
+    });
+    assert.deepEqual([queried, installed], [[], []]);
+    assert.equal(status.state?.lastDay, null);
+    assert.match(status.last?.note || '', /非数组/);
+
+    const nextRun = await request('POST', 'run');
+    assert.equal(nextRun.body.ok, true);
+    assert.deepEqual([...queried].sort(), [busy, other].sort());
+    assert.deepEqual([...installed].sort(), [busy, other].sort());
+  });
+}
+
+test('T-R02-B valid empty array listBundles completes normally with zero side effects', async (t) => {
+  const { pm, queried, installed } = nativeHost([]);
+  const toggled = [];
+  pm.setBundleEnabled = async (name, enabled) => {
+    toggled.push([name, enabled]);
+    return { application: 'applied', changed: true };
+  };
+  const { request } = await startHost(t, { updateScope: defaultScope }, {
+    pm,
+    previous: { failed: [{ name: busy, inUse: true }] },
+  });
+
+  const runReply = await request('POST', 'run');
+  assert.equal(runReply.body.ok, true);
+  assert.equal(runReply.body.error, null);
+  assert.deepEqual([runReply.body.result?.checked, runReply.body.result?.updatable], [0, 0]);
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+  assert.ok((await request('GET', 'status')).body.state?.lastDay);
+
+  const start = await request('POST', 'fix');
+  assert.deepEqual([start.status, start.body.started], [200, true]);
+  const status = await waitFor('T-R02-B empty fix completion', async () => {
+    const { body } = await request('GET', 'status');
+    return body.fix?.done && !body.fix.running && body;
+  });
+  assert.equal(status.fix.error, null);
+  assert.equal(status.fix.steps.find(step => step.step === 'update')?.ok, true);
+  assert.equal(status.fix.steps.some(step => step.step === 'disable' || step.step === 'restore'), false);
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+});
+
+test('T-R01-01 post-load missing config file (ENOENT) pauses updates, refuses overwrite, and recovers after restore', async (t) => {
+  const entries = [{ name: eligible, enabled: true }, { name: excluded, enabled: true }];
+  const { pm, queried, installed } = nativeHost(entries);
+  const toggled = [];
+  pm.setBundleEnabled = async (name, enabled) => {
+    toggled.push([name, enabled]);
+    return { application: 'applied', changed: true };
+  };
+  const initialConfig = { enabled: false, autoApply: false, updateScope: restricted };
+  const { request, settings } = await startHost(t, initialConfig, {
+    pm,
+    previous: { failed: [{ name: eligible, inUse: true }] },
+  });
+
+  const initialStatus = await request('GET', 'status');
+  assert.equal(initialStatus.status, 200);
+  assert.equal(initialStatus.body.config?.enabled, false);
+  assert.equal(initialStatus.body.config?.autoApply, false);
+  assert.deepEqual(initialStatus.body.config?.updateScope, restricted);
+
+  await rm(settings, { force: true });
+
+  const missingStatus = await request('GET', 'status');
+  assert.equal(missingStatus.status, 500);
+  assert.equal(missingStatus.body.ok, false);
+  assert.match(missingStatus.body.error || '', /丢失|移走|不存在/);
+
+  const runReply = await request('POST', 'run');
+  assert.equal(runReply.body.ok, false);
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+  const fixStart = await request('POST', 'fix');
+  assert.equal(fixStart.status, 200);
+  assert.equal(fixStart.body.started, true);
+  await waitFor('T-R01-01 fix failure log on missing config', async () => {
+    const { body } = await request('GET', 'log');
+    return body.entries.some(entry => entry.event === 'fix-failed');
+  });
+  assert.deepEqual([queried, installed, toggled], [[], [], []]);
+
+  const saveReply = await request('POST', 'config', { updateScope: defaultScope });
+  assert.equal(saveReply.status, 500);
+  assert.equal(saveReply.body.ok, false);
+  await assert.rejects(() => readFile(settings, 'utf8'), { code: 'ENOENT' });
+
+  await writeFile(settings, JSON.stringify({ ...CONFIG_DEFAULTS, ...initialConfig }), 'utf8');
+  const recoveredStatus = await request('GET', 'status');
+  assert.equal(recoveredStatus.status, 200);
+  assert.equal(recoveredStatus.body.config?.enabled, false);
+  assert.equal(recoveredStatus.body.config?.autoApply, false);
+  assert.deepEqual(recoveredStatus.body.config?.updateScope, restricted);
+
+  const recoveredRun = await request('POST', 'run');
+  assert.equal(recoveredRun.body.ok, true);
+  assert.deepEqual([queried, installed, toggled], [[eligible], [], []]);
+});
+
+test('T-R01-01 first-run missing config becomes protected once saved and later removed', async (t) => {
+  const entries = [{ name: eligible, enabled: true }, { name: excluded, enabled: true }];
+  const { pm, queried, installed } = nativeHost(entries);
+  const { request, settings } = await startHost(t, {}, {
+    pm,
+    setupFiles: async ({ settings: file }) => { await rm(file, { force: true }); },
+  });
+
+  const initialStatus = await request('GET', 'status');
+  assert.equal(initialStatus.status, 200);
+  assert.deepEqual(initialStatus.body.config?.updateScope, defaultScope);
+
+  const saved = await request('POST', 'config', { updateScope: restricted });
+  assert.equal(saved.status, 200);
+
+  await rm(settings, { force: true });
+
+  const missingStatus = await request('GET', 'status');
+  assert.equal(missingStatus.status, 500);
+  assert.equal(missingStatus.body.ok, false);
+
+  const runReply = await request('POST', 'run');
+  assert.equal(runReply.body.ok, false);
+  const saveReply = await request('POST', 'config', { autoApply: false });
+  assert.equal(saveReply.status, 500);
+  assert.equal(saveReply.body.ok, false);
+  assert.deepEqual([queried, installed], [[], []]);
+  await assert.rejects(() => readFile(settings, 'utf8'), { code: 'ENOENT' });
+
+  await writeFile(settings, JSON.stringify({ updateScope: restricted }), 'utf8');
+  const recoveredStatus = await request('GET', 'status');
+  assert.equal(recoveredStatus.status, 200);
+  assert.deepEqual(recoveredStatus.body.config?.updateScope, restricted);
+  const recoveredRun = await request('POST', 'run');
+  assert.equal(recoveredRun.body.ok, true);
+  assert.deepEqual([queried, installed], [[eligible], [eligible]]);
+});

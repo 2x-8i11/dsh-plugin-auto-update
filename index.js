@@ -314,10 +314,16 @@ export function apply(ctx, rawConfig = {}) {
   // ------------------------------------------------------------ 用户设置
 
   const SCOPE_UNSUPPORTED_MESSAGE = '当前宿主不支持按插件范围筛选，已暂停本轮检查。请升级 DSH 或切换为全部插件模式。';
+  const INVALID_BUNDLE_LIST_MESSAGE = '宿主返回的本地插件列表格式异常（非数组）';
+  let configFileObserved = false;
 
-  let userConfig = null;
-  let userConfigLoaded = false;
-  let userConfigLoading = null;
+  async function listNativeBundles(pm) {
+    const rawList = await pm.listBundles({});
+    if (!Array.isArray(rawList)) {
+      throw createHttpError(500, INVALID_BUNDLE_LIST_MESSAGE);
+    }
+    return rawList;
+  }
 
   function nativePluginManager() {
     if (pmService && typeof pmService.listBundles === 'function') return pmService;
@@ -414,6 +420,7 @@ export function apply(ctx, rawConfig = {}) {
       const code = error && error.code ? String(error.code) : 'IO_ERROR';
       throw createHttpError(500, `配置文件读取失败（${code}），已暂停自动更新`);
     }
+    configFileObserved = true;
     let parsed;
     try {
       parsed = JSON.parse(rawText);
@@ -426,29 +433,19 @@ export function apply(ctx, rawConfig = {}) {
     return { missing: false, rawText, parsed };
   }
 
-  function currentConfig() {
-    if (userConfigLoaded && userConfig) return Promise.resolve(userConfig);
-    if (!userConfigLoading) {
-      userConfigLoading = (async () => {
-        const { missing } = await readRawConfigObject();
-        if (missing) {
-          const resolved = normalizeConfig({}, CONFIG_DEFAULTS);
-          userConfig = resolved;
-          userConfigLoaded = true;
-          return resolved;
-        }
-        const loaded = await readConfigFile(configPath);
-        if (!loaded) {
-          throw createHttpError(500, '配置文件读取或解析失败，已暂停自动更新');
-        }
-        userConfig = loaded;
-        userConfigLoaded = true;
-        return loaded;
-      })().finally(() => {
-        userConfigLoading = null;
-      });
+  async function currentConfig() {
+    const { missing } = await readRawConfigObject();
+    if (missing) {
+      if (configFileObserved) {
+        throw createHttpError(500, '配置文件已丢失或被移走，已暂停自动更新并拒绝覆盖');
+      }
+      return normalizeConfig({}, CONFIG_DEFAULTS);
     }
-    return userConfigLoading;
+    const loaded = await readConfigFile(configPath);
+    if (!loaded) {
+      throw createHttpError(500, '配置文件读取或解析失败，已暂停自动更新');
+    }
+    return loaded;
   }
 
   async function saveConfig(patch) {
@@ -499,8 +496,7 @@ export function apply(ctx, rawConfig = {}) {
         throw new Error(`冷静期未保存：${errText(error)}`);
       }
     }
-    userConfig = saved;
-    userConfigLoaded = true;
+    configFileObserved = true;
     await logLine(
       'info',
       'config-saved',
@@ -707,8 +703,7 @@ export function apply(ctx, rawConfig = {}) {
    * 官方随附、Git 源（update === 'git'）不在这里更新。先按更新范围筛选，再对范围内候选调用 listVersions(name)。
    */
   async function collectNativeUpdates(pm, updateScope, options = {}) {
-    const bundles = await pm.listBundles({});
-    const list = Array.isArray(bundles) ? bundles : [];
+    const list = await listNativeBundles(pm);
     const packages = [];
     let checked = 0;
     let marketVersion = null;
@@ -1274,8 +1269,7 @@ export function apply(ctx, rawConfig = {}) {
       let scopeSnapshot = null;
       let disableTargets = [];
       if (pm) {
-        const rawList = await pm.listBundles({});
-        const list = Array.isArray(rawList) ? rawList : [];
+        const list = await listNativeBundles(pm);
         const candidates = list.filter(isCandidateBundle);
         const decisions = evaluateScope(candidates, confSnapshot.updateScope);
         const eligibleNames = new Set(decisions.filter((item) => item.included === true).map((item) => item.name));
@@ -1343,12 +1337,14 @@ export function apply(ctx, rawConfig = {}) {
         round = await runOnce('fix', { force: true, configSnapshot: confSnapshot, scopeSnapshot });
         applied = ((round && round.result && round.result.applied) || []).map((item) => `${item.name} → ${item.installed || item.to || '?'}`);
         failed = ((round && round.result && round.result.failed) || []).map((item) => `${item.name}（${item.message || item.code || '失败'}）`);
+        const roundError = (round && (round.fatal || round.error)) || undefined;
+        if (roundError) fixJob.error = roundError;
         fixJob.steps.push({
           step: 'update',
           ok: Boolean(round && round.ok !== false && failed.length === 0),
           applied,
           failed,
-          error: (round && (round.fatal || round.error)) || undefined,
+          error: roundError,
         });
       } finally {
         // 只恢复本次实际改变为停用状态的插件；单项恢复失败记录错误后继续恢复其余插件。
@@ -1547,7 +1543,7 @@ export function apply(ctx, rawConfig = {}) {
     if (!Array.isArray(rawList)) {
       return {
         status: 500,
-        body: { ok: false, error: '宿主返回的本地插件列表格式异常（非数组）' },
+        body: { ok: false, error: INVALID_BUNDLE_LIST_MESSAGE },
       };
     }
     const list = rawList;
@@ -1668,7 +1664,7 @@ export function apply(ctx, rawConfig = {}) {
               return sendJson(res, 200, {
                 ok: Boolean(outcome && outcome.ok !== false && !outcome.error),
                 skipped: (outcome && outcome.skipped) || null,
-                error: (outcome && outcome.error) || null,
+                error: (outcome && (outcome.error || outcome.fatal)) || null,
                 result: (outcome && outcome.result) || null,
               });
             }

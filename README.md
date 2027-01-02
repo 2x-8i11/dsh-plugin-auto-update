@@ -90,7 +90,7 @@ dsh plugin add github:aaayeaaa-P1WS/dsh-plugin-auto-update
 
 ## 兼容性
 
-- 宿主机逻辑跨平台；「停用 → 重启」依赖桌面端，Web 端只会提示无法重启。
+- 宿主机逻辑跨平台；在支持相应 `pluginManager` 能力的 Web 端同样可以执行一键修复中的临时停用、按快照重跑更新与恢复插件，仅「自动重启 DSH」依赖桌面端（Web 端会提示无法自动重启）。
 - 需要 DSH `>= 0.2.2-rc.1`；0.3.0 起走宿主 `pluginManager` 原生通道（`listBundles` / `listVersions` / `updateBundle`）。
 - 按范围筛选（`enabled` / `allowlist` / `blocklist`）需要 DSH 0.3.0+ 的 `pluginManager`；更老的宿主仅支持 `all` 模式。
 - `/dsh-auto-update/*` 路由声明了 `auth: 'required'`（DSH 0.3.0 的 WebServer 准入：Host/Origin + 浏览器登录态），只允许本机 owner Peer；无凭据的请求会被宿主拒绝（401/403）。
@@ -113,7 +113,7 @@ The settings page covers the schedule (on launch / daily at a time / every N hou
 
 On DSH 0.3.0+ it uses the host's own plugin manager (`pluginManager.listBundles` / `listVersions` / `updateBundle`) — same process, no browser session needed. On older hosts it falls back to the market's public UPDATE-API v1. It never runs pnpm itself; the only profile edit is the single `minimumReleaseAge` line in `pnpm-workspace.yaml` when you save a custom cooldown in settings.
 
-Selective update scope supports four modes: `all` (default), `enabled` (follow DSH enabled state with independent allowlist/blocklist toggles, skipping unknown-state plugins with a warning first), `allowlist`, and `blocklist`. Both lists are managed independently by full package name with live scope preview, conflict checks, uninstalled-entry retention, and unsaved-change save-and-check confirmation. Scope filtering runs before version queries so out-of-scope plugins are neither checked nor installed, native updates preserve each plugin's enabled/disabled state, and one-click repair uses the pre-disable scope snapshot while restoring only temporarily disabled plugins. Non-`all` modes require DSH 0.3.0+ `pluginManager`.
+Selective update scope supports four modes: `all` (default), `enabled` (follow DSH enabled state with independent allowlist/blocklist toggles, skipping unknown-state plugins with a warning first), `allowlist`, and `blocklist`. Both lists are managed independently by full package name with live scope preview, conflict checks, uninstalled-entry retention, and unsaved-change save-and-check confirmation. Scope filtering runs before version queries so out-of-scope plugins are neither checked nor installed, native updates preserve each plugin's enabled/disabled state, and on hosts with the required `pluginManager` capabilities (including Web) one-click repair temporarily disables in-use plugins, reruns updates with the pre-disable scope snapshot, and restores only the plugins it disabled; only automatic restart requires the desktop app. Non-`all` modes require DSH 0.3.0+ `pluginManager`.
 
 Install: `dsh plugin add @aaayeaaa-p1ws/dsh-plugin-auto-update` (or `dsh plugin add github:aaayeaaa-P1WS/dsh-plugin-auto-update`).
 
