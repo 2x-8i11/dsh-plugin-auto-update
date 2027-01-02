@@ -27,7 +27,7 @@ jobs:
       - name: Check product baseline and allowed paths
         shell: bash
         run: |
-          baseline=34a343073770350cb058d6c1443a0918fc605fdc
+          baseline=283bed6a82ad966232c4969e6f70e3b845198b4d
           printf '### Backend Regression\n\n- Product baseline: %s\n- CI commit: %s\n- Node: %s\n' \
             "$baseline" "$GITHUB_SHA" "$(node --version)" >> "$GITHUB_STEP_SUMMARY"
           git merge-base --is-ancestor "$baseline" "$GITHUB_SHA"
@@ -53,17 +53,17 @@ jobs:
           for path in index.js client.js lib/{profile,restart,scope,store}.mjs; do
             node --check "$path"
           done
-      - name: Run 90 backend tests
+      - name: Run 108 backend tests
         shell: bash
         env:
           NODE_OPTIONS: --test-reporter=tap
         run: |
           if npm test | tee "$RUNNER_TEMP/ui-4a-backend.tap" &&
-             grep -Fx '# tests 90' "$RUNNER_TEMP/ui-4a-backend.tap" &&
-             grep -Fx '# pass 90' "$RUNNER_TEMP/ui-4a-backend.tap" &&
+             grep -Fx '# tests 108' "$RUNNER_TEMP/ui-4a-backend.tap" &&
+             grep -Fx '# pass 108' "$RUNNER_TEMP/ui-4a-backend.tap" &&
              grep -Fx '# fail 0' "$RUNNER_TEMP/ui-4a-backend.tap" &&
              grep -Fx '# skipped 0' "$RUNNER_TEMP/ui-4a-backend.tap"; then
-            echo '- Backend tests: 90 passed' >> "$GITHUB_STEP_SUMMARY"
+            echo '- Backend tests: 108 passed' >> "$GITHUB_STEP_SUMMARY"
           else
             echo '- Backend tests: failed or unexpected count' >> "$GITHUB_STEP_SUMMARY"
             exit 1
